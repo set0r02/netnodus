@@ -2,12 +2,42 @@ import 'package:flutter/services.dart';
 import 'package:netnodus_mobile/network/protocol.dart';
 import 'package:netnodus_mobile/network/signaling_client.dart';
 
-/// Native device telemetry & alert bridge (real GPS, real battery %, 0.1s acoustic beep).
+/// Native device bridge: hardware ID, SharedPreferences, real GPS, real battery %, 0.1s beep, openUrl.
 class LocationReporter {
   static const MethodChannel _channel = MethodChannel('netnodus/device');
   final SignalingClient _client;
 
   LocationReporter(this._client);
+
+  Future<String?> getHardwareId() async {
+    try {
+      return await _channel.invokeMethod<String>('getHardwareId');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<Map<String, String>> loadPrefs() async {
+    try {
+      final raw = await _channel.invokeMapMethod<String, dynamic>('getPrefs');
+      if (raw == null) return const {};
+      return raw.map((k, v) => MapEntry(k, (v ?? '').toString()));
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  Future<void> savePref(String key, String value) async {
+    try {
+      await _channel.invokeMethod<bool>('savePref', {'key': key, 'value': value});
+    } catch (_) {}
+  }
+
+  Future<void> openUrl(String url) async {
+    try {
+      await _channel.invokeMethod<bool>('openUrl', {'url': url});
+    } catch (_) {}
+  }
 
   /// Reads real Android GPS coordinates + real battery % and sends them to the server.
   Future<void> reportCurrentDeviceState() async {
@@ -35,9 +65,7 @@ class LocationReporter {
           },
         ),
       );
-    } catch (_) {
-      // Silently ignore on unsupported platforms or during widget tests.
-    }
+    } catch (_) {}
   }
 
   /// Plays a crisp short acoustic beep (default 100ms / 0.1s) on the phone.
