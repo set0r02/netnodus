@@ -5,6 +5,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
+use tokio::time::MissedTickBehavior;
 use tracing::{info, warn};
 
 use crate::capture;
@@ -27,7 +28,7 @@ pub struct FramePacket {
     pub jpeg_b64: String,
 }
 
-/// Active remote-access session state (Host streams screen + accepts input; Client views + sends input).
+/// Active remote-access session state (Host streams live video + accepts input; Client views + sends input).
 pub struct ActiveSession {
     pub id: String,
     pub role: Role,
@@ -36,11 +37,12 @@ pub struct ActiveSession {
 }
 
 impl ActiveSession {
-    /// Starts a live Host session: captures desktop JPEG frames at `fps` and relays them via `send_fn`.
+    /// Starts a live Host video stream at `fps` (default 25 FPS) with zero-lag frame skipping.
     pub fn start_host<F>(
         session_id: String,
         fps: u8,
         jpeg_quality: u8,
+        max_width: u32,
         send_fn: F,
     ) -> Self
     where
@@ -51,9 +53,10 @@ impl ActiveSession {
         let interval = Duration::from_millis(1000 / u64::from(fps.max(1)));
 
         tokio::spawn(async move {
-            let capturer = Arc::new(Mutex::new(capture::default_capturer(jpeg_quality)));
+            let capturer = Arc::new(Mutex::new(capture::default_capturer(jpeg_quality, max_width)));
             let mut ticker = tokio::time::interval(interval);
-            info!("Host stream started for session {sid} ({fps} FPS, quality {jpeg_quality})");
+            ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            info!("Host live stream started ({sid}: {fps} FPS, quality {jpeg_quality}, max_w {max_width})");
 
             loop {
                 tokio::select! {
@@ -97,7 +100,7 @@ impl ActiveSession {
                     }
                 }
             }
-            info!("Host stream stopped for session {sid}");
+            info!("Host live stream stopped for session {sid}");
         });
 
         Self {
@@ -108,7 +111,6 @@ impl ActiveSession {
         }
     }
 
-    /// Creates a live Client session (receives frames, sends input).
     pub fn start_client(session_id: String) -> Self {
         Self {
             id: session_id,
@@ -118,7 +120,6 @@ impl ActiveSession {
         }
     }
 
-    /// Injects a remote InputEvent on the Host PC.
     pub fn apply_input(&self, event: InputEvent) -> Result<(), AppError> {
         let Some(ref inj) = self.injector else {
             return Err(AppError::Input("session is not in Host role".into()));
@@ -129,7 +130,6 @@ impl ActiveSession {
         guard.inject(event)
     }
 
-    /// Stops background streaming cleanly.
     pub fn stop(&mut self) {
         if let Some(tx) = self.stop_tx.take() {
             let _ = tx.send(true);
