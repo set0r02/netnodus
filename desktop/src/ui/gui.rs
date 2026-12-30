@@ -17,10 +17,11 @@ use crate::input::{InputEvent, MouseButton};
 use crate::network::protocol::{
     msg_type, ConnectRequest, ConnectResponse, DeviceStatusRequest, DeviceStatusResponse,
     DisconnectMessage, Envelope, ErrorMessage, IncomingConnection, LocationRequest,
-    LocationResponse, RegisterRequest, RegisteredResponse, RingRequest, SignalMessage,
+    LocationResponse, PowerCommandMessage, RegisterRequest, RegisteredResponse, RingRequest,
+    SignalMessage,
 };
 use crate::network::signaling::SignalingClient;
-use crate::power::{self, PowerCommand};
+use crate::power::{self, PowerAction, PowerCommand};
 use crate::session::{ActiveSession, FramePacket, Role};
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../../assets/app_icon.png");
@@ -1405,6 +1406,32 @@ fn handle_ws_event(
             if let Some(p) = env.payload {
                 if let Ok(loc) = serde_json::from_value::<LocationResponse>(p) {
                     emit(BackendEvent::Location(loc));
+                }
+            }
+        }
+        msg_type::POWER_COMMAND => {
+            // Direct power command from mobile HomeScreen (only allowed from android/ios!)
+            if let Some(p) = env.payload {
+                if let Ok(cmd) = serde_json::from_value::<PowerCommandMessage>(p) {
+                    let plat = cmd.from_platform.to_lowercase();
+                    if plat == "android" || plat == "ios" {
+                        let action = match cmd.action.as_str() {
+                            "shutdown" => Some(PowerAction::Shutdown),
+                            "restart" => Some(PowerAction::Restart),
+                            "sleep" => Some(PowerAction::Sleep),
+                            _ => None,
+                        };
+                        if let Some(act) = action {
+                            emit(BackendEvent::Notice(format!(
+                                "Получена команда питания ({:?}) с телефона {}",
+                                act,
+                                format_id(&cmd.from_id)
+                            )));
+                            if let Err(e) = power::execute(act) {
+                                warn!("Power command failed: {e}");
+                            }
+                        }
+                    }
                 }
             }
         }

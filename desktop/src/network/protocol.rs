@@ -18,6 +18,7 @@ pub mod msg_type {
     pub const WOL_REQUEST: &str = "wol_request";
     pub const WOL_INFO: &str = "wol_info";
     pub const RING_REQUEST: &str = "ring_request";
+    pub const POWER_COMMAND: &str = "power_command";
     pub const ERROR: &str = "error";
 }
 
@@ -155,6 +156,13 @@ pub struct WolInfo {
 pub struct RingRequest {
     pub target_id: String,
     pub duration_ms: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PowerCommandMessage {
+    pub from_id: String,
+    pub from_platform: String,
+    pub action: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
