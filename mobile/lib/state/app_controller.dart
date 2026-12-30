@@ -18,6 +18,7 @@ class AppController extends ChangeNotifier {
   StreamSubscription<bool>? _connSub;
   Timer? _statusPollTimer;
   Timer? _reconnectTimer;
+  Timer? _locationTimer;
   bool _hasConnectedOnce = false;
 
   String serverUrl = 'ws://192.168.1.2:8080/ws';
@@ -237,22 +238,6 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void reportPhoneLocation({
-    required double lat,
-    required double lng,
-    double accuracy = 10.0,
-    int battery = 100,
-  }) {
-    _locationReporter.report(
-      lat: lat,
-      lng: lng,
-      accuracy: accuracy,
-      battery: battery,
-    );
-    statusBanner = 'Координаты телефона обновлены на сервере';
-    notifyListeners();
-  }
-
   void _sendInput(Map<String, dynamic> event) {
     final sid = activeSessionId;
     if (sid == null || !serverConnected) return;
@@ -281,6 +266,13 @@ class AppController extends ChangeNotifier {
         if (targetCode.length == 9) {
           checkTargetStatus(targetCode);
         }
+        // Automatically report real GPS + real battery % on launch & periodically.
+        _locationReporter.reportCurrentDeviceState();
+        _locationTimer?.cancel();
+        _locationTimer = Timer.periodic(
+          const Duration(seconds: 30),
+          (_) => _locationReporter.reportCurrentDeviceState(),
+        );
         notifyListeners();
         break;
 
@@ -361,6 +353,11 @@ class AppController extends ChangeNotifier {
         }
         break;
 
+      case MsgType.ringPhone:
+        final dur = (p['duration_ms'] as num?)?.toInt() ?? 100;
+        _locationReporter.playBeep(durationMs: dur);
+        break;
+
       case MsgType.error:
         checkingStatus = false;
         waitingForAccept = false;
@@ -396,6 +393,7 @@ class AppController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _locationTimer?.cancel();
     _reconnectTimer?.cancel();
     _statusPollTimer?.cancel();
     _msgSub?.cancel();

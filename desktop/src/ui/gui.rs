@@ -17,12 +17,11 @@ use crate::input::{InputEvent, MouseButton};
 use crate::network::protocol::{
     msg_type, ConnectRequest, ConnectResponse, DeviceStatusRequest, DeviceStatusResponse,
     DisconnectMessage, Envelope, ErrorMessage, IncomingConnection, LocationRequest,
-    LocationResponse, RegisterRequest, RegisteredResponse, SignalMessage, WolInfo, WolRequest,
+    LocationResponse, RegisterRequest, RegisteredResponse, RingRequest, SignalMessage,
 };
 use crate::network::signaling::SignalingClient;
 use crate::power::{self, PowerCommand};
 use crate::session::{ActiveSession, FramePacket, Role};
-use crate::wol;
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../../assets/app_icon.png");
 
@@ -59,7 +58,7 @@ enum UiCommand {
     DisconnectSession,
     SendInput(InputEvent),
     RequestLocation(String),
-    RequestWol(String),
+    RingPhone { target_id: String, duration_ms: u32 },
 }
 
 enum BackendEvent {
@@ -237,6 +236,8 @@ impl NetNodusGui {
             .map(|i| i.device_id)
             .unwrap_or_default();
 
+        let saved_phone_id = load_saved_phone_id();
+
         let server_url = config.server_ws_url.clone();
         let mac_address = config.mac_address.clone();
         let stream_fps = config.stream_fps;
@@ -261,7 +262,7 @@ impl NetNodusGui {
             jpeg_quality,
             target_code: String::new(),
             target_status: None,
-            phone_code: String::new(),
+            phone_code: saved_phone_id,
             phone_location: None,
             phone_location_error: String::new(),
             incoming: None,
@@ -298,6 +299,12 @@ impl NetNodusGui {
                     self.target_status = Some(st);
                 }
                 BackendEvent::Incoming(inc) => {
+                    let p = inc.from_platform.to_lowercase();
+                    if p == "android" || p == "ios" {
+                        let formatted = format_id(&inc.from_id);
+                        self.phone_code = formatted.clone();
+                        save_phone_id(&formatted);
+                    }
                     self.incoming = Some(inc);
                     self.notice = "Входящий запрос на подключение".into();
                 }
@@ -514,6 +521,65 @@ impl eframe::App for NetNodusGui {
                 });
             });
 
+        // Sleek compact Incoming Connection toast pinned at the BOTTOM (above footer)
+        if let Some(inc) = self.incoming.clone() {
+            egui::TopBottomPanel::bottom("incoming_bar")
+                .exact_height(64.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(ACCENT_SOFT)
+                        .stroke(Stroke::new(1.0_f32, ACCENT))
+                        .inner_margin(egui::Margin::symmetric(24, 0)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.label(
+                            RichText::new("Входящее подключение:")
+                                .size(14.5)
+                                .strong()
+                                .color(TEXT_PRIMARY),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "{} ({}) • ID {}",
+                                inc.from_name,
+                                inc.from_platform,
+                                format_id(&inc.from_id)
+                            ))
+                            .size(13.5)
+                            .color(ACCENT),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if pill_button(ui, "Отклонить", DANGER, Color32::WHITE, 108.0, 36.0)
+                                .clicked()
+                            {
+                                let _ = self.cmd_tx.send(UiCommand::RespondIncoming {
+                                    session_id: inc.session_id.clone(),
+                                    peer_platform: inc.from_platform.clone(),
+                                    accepted: false,
+                                    fps: self.stream_fps,
+                                    quality: self.jpeg_quality,
+                                    max_width: self.max_stream_width,
+                                });
+                                self.incoming = None;
+                            }
+                            if pill_button(ui, "Принять", ACCENT, Color32::WHITE, 108.0, 36.0)
+                                .clicked()
+                            {
+                                let _ = self.cmd_tx.send(UiCommand::RespondIncoming {
+                                    session_id: inc.session_id.clone(),
+                                    peer_platform: inc.from_platform.clone(),
+                                    accepted: true,
+                                    fps: self.stream_fps,
+                                    quality: self.jpeg_quality,
+                                    max_width: self.max_stream_width,
+                                });
+                            }
+                        });
+                    });
+                });
+        }
+
         if self.active_role == Some(Role::Client) {
             self.render_remote_viewer(ctx);
             return;
@@ -522,65 +588,6 @@ impl eframe::App for NetNodusGui {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG_APP).inner_margin(24.0))
             .show(ctx, |ui| {
-                // Incoming Connection Card
-                if let Some(inc) = self.incoming.clone() {
-                    egui::Frame::new()
-                        .fill(ACCENT_SOFT)
-                        .stroke(Stroke::new(1.5_f32, ACCENT))
-                        .corner_radius(CornerRadius::same(14))
-                        .inner_margin(16.0)
-                        .show(ui, |ui| {
-                            ui.horizontal_centered(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new("Входящее подключение")
-                                            .size(16.0)
-                                            .strong()
-                                            .color(TEXT_PRIMARY),
-                                    );
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "{} ({}) • ID {}",
-                                            inc.from_name,
-                                            inc.from_platform,
-                                            format_id(&inc.from_id)
-                                        ))
-                                        .size(13.0)
-                                        .color(TEXT_MUTED),
-                                    );
-                                });
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if pill_button(ui, "Отклонить", DANGER, Color32::WHITE, 114.0, 38.0)
-                                        .clicked()
-                                    {
-                                        let _ = self.cmd_tx.send(UiCommand::RespondIncoming {
-                                            session_id: inc.session_id.clone(),
-                                            peer_platform: inc.from_platform.clone(),
-                                            accepted: false,
-                                            fps: self.stream_fps,
-                                            quality: self.jpeg_quality,
-                                            max_width: self.max_stream_width,
-                                        });
-                                        self.incoming = None;
-                                    }
-                                    if pill_button(ui, "Принять", ACCENT, Color32::WHITE, 114.0, 38.0)
-                                        .clicked()
-                                    {
-                                        let _ = self.cmd_tx.send(UiCommand::RespondIncoming {
-                                            session_id: inc.session_id.clone(),
-                                            peer_platform: inc.from_platform.clone(),
-                                            accepted: true,
-                                            fps: self.stream_fps,
-                                            quality: self.jpeg_quality,
-                                            max_width: self.max_stream_width,
-                                        });
-                                    }
-                                });
-                            });
-                        });
-                    ui.add_space(18.0);
-                }
-
                 match self.active_tab {
                     ActiveTab::Access => self.render_access_tab(ui),
                     ActiveTab::LocatePhone => self.render_locate_tab(ui),
@@ -728,23 +735,20 @@ impl NetNodusGui {
                     }
 
                     ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        let w = (ui.available_width() - 10.0) / 2.0;
-                        if pill_button(ui, "Проверить статус", BTN_SECONDARY, TEXT_PRIMARY, w, 38.0)
-                            .clicked()
-                        {
-                            let _ = self
-                                .cmd_tx
-                                .send(UiCommand::CheckStatus(self.target_code.clone()));
-                        }
-                        if pill_button(ui, "Включить (WoL)", BTN_SECONDARY, TEXT_PRIMARY, w, 38.0)
-                            .clicked()
-                        {
-                            let _ = self
-                                .cmd_tx
-                                .send(UiCommand::RequestWol(self.target_code.clone()));
-                        }
-                    });
+                    if pill_button(
+                        ui,
+                        "Проверить статус",
+                        BTN_SECONDARY,
+                        TEXT_PRIMARY,
+                        240.0,
+                        38.0,
+                    )
+                    .clicked()
+                    {
+                        let _ = self
+                            .cmd_tx
+                            .send(UiCommand::CheckStatus(self.target_code.clone()));
+                    }
                 });
             });
         });
@@ -771,14 +775,32 @@ impl NetNodusGui {
                     centered_input_box(ui, &mut self.phone_code, "123 456 789", 54.0, 20.0);
 
                     ui.add_space(14.0);
-                    if pill_button(ui, "Найти устройство", ACCENT, Color32::WHITE, 220.0, 42.0)
+                    ui.horizontal(|ui| {
+                        let w = (ui.available_width() - 12.0) / 2.0;
+                        if pill_button(ui, "Найти устройство", ACCENT, Color32::WHITE, w, 42.0)
+                            .clicked()
+                        {
+                            self.phone_location_error.clear();
+                            let _ = self
+                                .cmd_tx
+                                .send(UiCommand::RequestLocation(self.phone_code.clone()));
+                        }
+                        if pill_button(
+                            ui,
+                            "Сигнал (0.1 сек)",
+                            BTN_SECONDARY,
+                            TEXT_PRIMARY,
+                            w,
+                            42.0,
+                        )
                         .clicked()
-                    {
-                        self.phone_location_error.clear();
-                        let _ = self
-                            .cmd_tx
-                            .send(UiCommand::RequestLocation(self.phone_code.clone()));
-                    }
+                        {
+                            let _ = self.cmd_tx.send(UiCommand::RingPhone {
+                                target_id: self.phone_code.clone(),
+                                duration_ms: 100,
+                            });
+                        }
+                    });
 
                     if !self.phone_location_error.is_empty() {
                         ui.add_space(14.0);
@@ -1162,14 +1184,29 @@ fn spawn_backend_thread(
                                 emit(BackendEvent::LocationError("Нет связи с сервером".into()));
                             }
                         }
-                        UiCommand::RequestWol(code) => {
-                            let target = normalize_id(&code);
+                        UiCommand::RingPhone {
+                            target_id,
+                            duration_ms,
+                        } => {
+                            let target = normalize_id(&target_id);
+                            if target.len() != 9 {
+                                emit(BackendEvent::LocationError(
+                                    "Введите 9-значный ID телефона".into(),
+                                ));
+                                continue;
+                            }
                             if let Some(c) = &client {
                                 if let Ok(env) = Envelope::new(
-                                    msg_type::WOL_REQUEST,
-                                    &WolRequest { target_id: target },
+                                    msg_type::RING_REQUEST,
+                                    &RingRequest {
+                                        target_id: target,
+                                        duration_ms,
+                                    },
                                 ) {
                                     let _ = c.send(env);
+                                    emit(BackendEvent::Notice(
+                                        "Звуковой сигнал (0.1 сек) отправлен на телефон".into(),
+                                    ));
                                 }
                             }
                         }
@@ -1371,23 +1408,6 @@ fn handle_ws_event(
                 }
             }
         }
-        msg_type::WOL_INFO => {
-            if let Some(p) = env.payload {
-                if let Ok(info) = serde_json::from_value::<WolInfo>(p) {
-                    if info.online {
-                        emit(BackendEvent::Notice("ПК уже включён".into()));
-                    } else {
-                        match wol::wake_lan(&info.mac_address) {
-                            Ok(()) => emit(BackendEvent::Notice(format!(
-                                "Magic Packet отправлен на {}",
-                                info.mac_address
-                            ))),
-                            Err(e) => emit(BackendEvent::Error(format!("Ошибка WoL: {e}"))),
-                        }
-                    }
-                }
-            }
-        }
         msg_type::ERROR => {
             if let Some(p) = env.payload {
                 if let Ok(err) = serde_json::from_value::<ErrorMessage>(p) {
@@ -1408,7 +1428,7 @@ fn handle_ws_event(
                     }
                     if err.code == "no_location" {
                         emit(BackendEvent::LocationError(
-                            "Телефон ещё не отправил координаты. Нажмите кнопку отправки геопозиции в приложении NetNodus на телефоне.".into(),
+                            "Координаты ещё не поступили с телефона — откройте NetNodus на телефоне и разрешите геолокацию.".into(),
                         ));
                         return;
                     }
@@ -1418,4 +1438,28 @@ fn handle_ws_event(
         }
         _ => {}
     }
+}
+
+fn phone_id_file_path() -> std::path::PathBuf {
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        std::path::PathBuf::from(appdata)
+            .join("NetNodus")
+            .join("last_phone.txt")
+    } else {
+        std::path::PathBuf::from("data/last_phone.txt")
+    }
+}
+
+fn load_saved_phone_id() -> String {
+    std::fs::read_to_string(phone_id_file_path())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+fn save_phone_id(id: &str) {
+    let path = phone_id_file_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, id.trim());
 }

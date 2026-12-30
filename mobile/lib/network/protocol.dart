@@ -18,6 +18,8 @@ class MsgType {
   static const String locationResponse = 'location_response';
   static const String wolRequest = 'wol_request';
   static const String wolInfo = 'wol_info';
+  static const String ringRequest = 'ring_request';
+  static const String ringPhone = 'ring_phone';
   static const String error = 'error';
 }
 

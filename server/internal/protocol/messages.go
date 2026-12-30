@@ -22,6 +22,8 @@ const (
 	TypeLocationResponse    = "location_response"
 	TypeWolRequest          = "wol_request"
 	TypeWolInfo             = "wol_info"
+	TypeRingRequest         = "ring_request"
+	TypeRingPhone           = "ring_phone"
 	TypeError               = "error"
 )
 
@@ -140,6 +142,16 @@ type WolInfo struct {
 	TargetID   string `json:"target_id"`
 	MacAddress string `json:"mac_address"`
 	Online     bool   `json:"online"`
+}
+
+type RingRequest struct {
+	TargetID   string `json:"target_id"`
+	DurationMs int    `json:"duration_ms,omitempty"`
+}
+
+type RingPhone struct {
+	FromID     string `json:"from_id"`
+	DurationMs int    `json:"duration_ms"`
 }
 
 type ErrorMessage struct {
