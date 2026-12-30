@@ -1,0 +1,30 @@
+[package]
+name = "netnodus-desktop"
+version = "0.1.0"
+edition = "2021"
+description = "NetNodus PC agent and remote-access client"
+
+[dependencies]
+base64 = "0.22"
+futures-util = "0.3"
+jpeg-encoder = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "io-std", "io-util", "sync", "time", "signal"] }
+tokio-tungstenite = "0.24"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = "3"
