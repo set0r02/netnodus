@@ -79,6 +79,17 @@ func (h *Hub) sendTo(deviceID, msgType string, payload any) bool {
 	return true
 }
 
+func (h *Hub) sendDroppableTo(deviceID, msgType string, payload any) bool {
+	h.mu.RLock()
+	target, ok := h.clients[devices.NormalizeID(deviceID)]
+	h.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	target.sendDroppable(msgType, payload)
+	return true
+}
+
 func (h *Hub) handleDisconnect(c *client) {
 	if c.deviceID == "" {
 		return
@@ -276,7 +287,13 @@ func (h *Hub) onSignal(c *client, payload json.RawMessage) {
 		}
 		return
 	}
-	if !h.sendTo(peerID, protocol.TypeSignal, sig) {
+	var sent bool
+	if sig.SignalType == "frame" {
+		sent = h.sendDroppableTo(peerID, protocol.TypeSignal, sig)
+	} else {
+		sent = h.sendTo(peerID, protocol.TypeSignal, sig)
+	}
+	if !sent {
 		c.sendError(protocol.ErrDeviceOffline, "peer is no longer online")
 	}
 }
