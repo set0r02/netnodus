@@ -2,10 +2,13 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -35,8 +38,9 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	printStartupBanner(cfg.ListenAddr, cfg.DataFile)
+
 	go func() {
-		log.Printf("NetNodus signaling server listening on %s (store: %s)", cfg.ListenAddr, cfg.DataFile)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("server error: %v", err)
 		}
@@ -52,4 +56,81 @@ func main() {
 	if err := srv.Shutdown(ctx); err != nil {
 		log.Printf("graceful shutdown error: %v", err)
 	}
+}
+
+func printStartupBanner(listenAddr, dataFile string) {
+	port := listenAddr
+	if idx := strings.LastIndex(listenAddr, ":"); idx >= 0 {
+		port = listenAddr[idx+1:]
+	}
+
+	fmt.Println("======================================================")
+	fmt.Println("  NetNodus Signaling Server Online!")
+	fmt.Printf("  Registry    : %s\n", dataFile)
+	fmt.Printf("  PC (local)  : ws://127.0.0.1:%s/ws\n", port)
+
+	lanIPs := detectLocalIPv4s()
+	if len(lanIPs) == 0 {
+		fmt.Printf("  Phone (WiFi): ws://<your-pc-ip>:%s/ws\n", port)
+	} else {
+		for i, ip := range lanIPs {
+			label := "LAN / WiFi  "
+			if i == 0 {
+				label = "Phone (WiFi)"
+			}
+			fmt.Printf("  %s: ws://%s:%s/ws\n", label, ip, port)
+		}
+		fmt.Printf("  Healthcheck : http://%s:%s/health\n", lanIPs[0], port)
+	}
+	fmt.Println("======================================================")
+}
+
+// detectLocalIPv4s returns active non-loopback IPv4 addresses, prioritizing home LAN 192.168.x.x.
+func detectLocalIPv4s() []string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+
+	var preferred []string
+	var others []string
+
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		nameLower := strings.ToLower(iface.Name)
+		if strings.Contains(nameLower, "vethernet") ||
+			strings.Contains(nameLower, "wintun") ||
+			strings.Contains(nameLower, "nordlynx") ||
+			strings.Contains(nameLower, "virtual") ||
+			strings.Contains(nameLower, "vmware") ||
+			strings.Contains(nameLower, "docker") {
+			continue
+		}
+
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip4 := ipNet.IP.To4()
+			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
+				continue
+			}
+			s := ip4.String()
+			// Prioritize typical home router LAN (192.168.0.x / 192.168.1.x), skip VirtualBox host-only .56.1
+			if strings.HasPrefix(s, "192.168.") && !strings.HasPrefix(s, "192.168.56.") {
+				preferred = append(preferred, s)
+			} else {
+				others = append(others, s)
+			}
+		}
+	}
+
+	return append(preferred, others...)
 }
