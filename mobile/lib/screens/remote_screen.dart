@@ -1,10 +1,15 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:netnodus_mobile/state/app_controller.dart';
 import 'package:netnodus_mobile/theme/neon_theme.dart';
 
 /// Live remote-desktop viewer & controller:
-/// - Direct touch (tap = click, double-tap = double-click for Chrome/Steam, long-press = right-click)
-/// - Trackpad mode (relative precision cursor)
+/// - Smooth pinch-to-zoom (1x to 5x) and pan with InteractiveViewer
+/// - Pixel-accurate direct touch behaving identically to a real PC mouse:
+///     * 1 tap = instant left-click (opens/focuses open apps & taskbar items)
+///     * 2 quick taps = 2 real left-clicks (opens closed desktop apps like Chrome/Steam)
+///     * Long press = right-click (context menu)
+/// - Toggleable Trackpad mode (relative precision cursor)
 /// - Toggleable on-screen keyboard (Russian & English Unicode typing) + special keys strip
 /// - Remote Power menu (Shutdown / Restart / Sleep) & Disconnect / Switch PC
 class RemoteScreen extends StatefulWidget {
@@ -19,6 +24,9 @@ class RemoteScreen extends StatefulWidget {
 class _RemoteScreenState extends State<RemoteScreen> {
   bool _trackpadMode = false;
   bool _keyboardVisible = false;
+  double _currentScale = 1.0;
+
+  final TransformationController _zoomCtrl = TransformationController();
   final TextEditingController _textCtrl = TextEditingController();
   final FocusNode _textFocus = FocusNode();
 
@@ -28,6 +36,19 @@ class _RemoteScreenState extends State<RemoteScreen> {
   void initState() {
     super.initState();
     _ctrl.addListener(_onUpdate);
+    _zoomCtrl.addListener(_onZoomChanged);
+  }
+
+  void _onZoomChanged() {
+    final s = _zoomCtrl.value.getMaxScaleOnAxis();
+    if ((s - _currentScale).abs() > 0.05) {
+      setState(() => _currentScale = s);
+    }
+  }
+
+  void _resetZoom() {
+    _zoomCtrl.value = Matrix4.identity();
+    setState(() => _currentScale = 1.0);
   }
 
   void _onUpdate() {
@@ -42,6 +63,8 @@ class _RemoteScreenState extends State<RemoteScreen> {
   @override
   void dispose() {
     _ctrl.removeListener(_onUpdate);
+    _zoomCtrl.removeListener(_onZoomChanged);
+    _zoomCtrl.dispose();
     _textCtrl.dispose();
     _textFocus.dispose();
     super.dispose();
@@ -96,6 +119,9 @@ class _RemoteScreenState extends State<RemoteScreen> {
   @override
   Widget build(BuildContext context) {
     final frame = _ctrl.latestFrame;
+    final aspect = (_ctrl.frameWidth > 0 && _ctrl.frameHeight > 0)
+        ? _ctrl.frameWidth / _ctrl.frameHeight
+        : 16.0 / 9.0;
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -117,7 +143,7 @@ class _RemoteScreenState extends State<RemoteScreen> {
               style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
             ),
             Text(
-              '${_ctrl.frameWidth}×${_ctrl.frameHeight} • ${_trackpadMode ? "Тачпад" : "Прямой клик"}',
+              '${_ctrl.frameWidth}×${_ctrl.frameHeight} • ${_currentScale.toStringAsFixed(1)}x • ${_trackpadMode ? "Тачпад" : "Мышь"}',
               style: const TextStyle(
                 fontSize: 11,
                 color: NeonTheme.neonGreen,
@@ -126,8 +152,17 @@ class _RemoteScreenState extends State<RemoteScreen> {
           ],
         ),
         actions: [
+          if (_currentScale > 1.05)
+            IconButton(
+              tooltip: 'Сбросить масштаб (1x)',
+              icon: const Icon(
+                Icons.zoom_out_map_rounded,
+                color: NeonTheme.neonGreen,
+              ),
+              onPressed: _resetZoom,
+            ),
           IconButton(
-            tooltip: _trackpadMode ? 'Режим прямого клика' : 'Режим тачпада',
+            tooltip: _trackpadMode ? 'Режим мыши (тап)' : 'Режим тачпада',
             icon: Icon(
               _trackpadMode ? Icons.touch_app_rounded : Icons.mouse_rounded,
               color: NeonTheme.neonGreen,
@@ -177,72 +212,23 @@ class _RemoteScreenState extends State<RemoteScreen> {
       body: Column(
         children: [
           Expanded(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                return GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTapUp: (details) {
-                    if (!_trackpadMode) {
-                      final x = details.localPosition.dx / constraints.maxWidth;
-                      final y = details.localPosition.dy / constraints.maxHeight;
-                      _ctrl.sendMouseMoveAbsolute(x, y);
-                    }
-                    _ctrl.sendMouseClick(button: 'left');
-                  },
-                  onDoubleTapDown: (details) {
-                    if (!_trackpadMode) {
-                      final x = details.localPosition.dx / constraints.maxWidth;
-                      final y = details.localPosition.dy / constraints.maxHeight;
-                      _ctrl.sendMouseMoveAbsolute(x, y);
-                    }
-                    _ctrl.sendMouseDoubleClick(button: 'left');
-                  },
-                  onLongPressStart: (details) {
-                    if (!_trackpadMode) {
-                      final x = details.localPosition.dx / constraints.maxWidth;
-                      final y = details.localPosition.dy / constraints.maxHeight;
-                      _ctrl.sendMouseMoveAbsolute(x, y);
-                    }
-                    _ctrl.sendMouseClick(button: 'right');
-                  },
-                  onPanUpdate: (details) {
-                    if (_trackpadMode) {
-                      _ctrl.sendMouseMoveRelative(
-                        (details.delta.dx * 1.8).round(),
-                        (details.delta.dy * 1.8).round(),
-                      );
-                    } else {
-                      final x = details.localPosition.dx / constraints.maxWidth;
-                      final y = details.localPosition.dy / constraints.maxHeight;
-                      _ctrl.sendMouseMoveAbsolute(x, y);
-                    }
-                  },
-                  child: Center(
-                    child: frame != null
-                        ? Image.memory(
-                            frame,
-                            gaplessPlayback: true,
-                            fit: BoxFit.contain,
-                            width: constraints.maxWidth,
-                            height: constraints.maxHeight,
-                          )
-                        : const Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              CircularProgressIndicator(
-                                color: NeonTheme.neonGreen,
-                              ),
-                              SizedBox(height: 16),
-                              Text(
-                                'Ожидание видеопотока с ПК...',
-                                style: TextStyle(color: NeonTheme.textSecondary),
-                              ),
-                            ],
-                          ),
-                  ),
-                );
-              },
-            ),
+            child: frame == null
+                ? const Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        CircularProgressIndicator(color: NeonTheme.neonGreen),
+                        SizedBox(height: 16),
+                        Text(
+                          'Ожидание онлайн-видеопотока с ПК...',
+                          style: TextStyle(color: NeonTheme.textSecondary),
+                        ),
+                      ],
+                    ),
+                  )
+                : _trackpadMode
+                    ? _buildTrackpadView(frame)
+                    : _buildZoomableMouseView(frame, aspect),
           ),
           if (_keyboardVisible) _buildKeyboardDock(),
         ],
@@ -250,8 +236,80 @@ class _RemoteScreenState extends State<RemoteScreen> {
     );
   }
 
+  /// Direct mouse mode inside InteractiveViewer:
+  /// - Pinch with 2 fingers to zoom 1x..5x & pan when zoomed
+  /// - Single tap = instant left click (zero double-tap delay!)
+  /// - Two quick taps = two real left clicks -> Windows opens closed desktop shortcuts (Chrome/Steam)
+  /// - Long press = right click (context menu)
+  Widget _buildZoomableMouseView(Uint8List frame, double aspect) {
+    return InteractiveViewer(
+      transformationController: _zoomCtrl,
+      minScale: 1.0,
+      maxScale: 5.0,
+      panEnabled: _currentScale > 1.02,
+      scaleEnabled: true,
+      boundaryMargin: const EdgeInsets.all(24),
+      child: Center(
+        child: AspectRatio(
+          aspectRatio: aspect,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapUp: (details) {
+                  final x = (details.localPosition.dx / constraints.maxWidth)
+                      .clamp(0.0, 1.0);
+                  final y = (details.localPosition.dy / constraints.maxHeight)
+                      .clamp(0.0, 1.0);
+                  _ctrl.sendMouseMoveAbsolute(x, y);
+                  _ctrl.sendMouseClick(button: 'left');
+                },
+                onLongPressStart: (details) {
+                  final x = (details.localPosition.dx / constraints.maxWidth)
+                      .clamp(0.0, 1.0);
+                  final y = (details.localPosition.dy / constraints.maxHeight)
+                      .clamp(0.0, 1.0);
+                  _ctrl.sendMouseMoveAbsolute(x, y);
+                  _ctrl.sendMouseClick(button: 'right');
+                },
+                child: Image.memory(
+                  frame,
+                  gaplessPlayback: true,
+                  fit: BoxFit.fill,
+                  width: constraints.maxWidth,
+                  height: constraints.maxHeight,
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Trackpad mode: drag finger to move PC cursor relatively, tap = left click, long-press = right click.
+  Widget _buildTrackpadView(Uint8List frame) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _ctrl.sendMouseClick(button: 'left'),
+      onLongPress: () => _ctrl.sendMouseClick(button: 'right'),
+      onPanUpdate: (details) {
+        _ctrl.sendMouseMoveRelative(
+          (details.delta.dx * 1.8).round(),
+          (details.delta.dy * 1.8).round(),
+        );
+      },
+      child: Center(
+        child: Image.memory(
+          frame,
+          gaplessPlayback: true,
+          fit: BoxFit.contain,
+        ),
+      ),
+    );
+  }
+
   Widget _buildKeyboardDock() {
-    // Win32 Virtual Key codes for special keys
     const specialKeys = <(String, int)>[
       ('Esc', 0x1B),
       ('Tab', 0x09),
