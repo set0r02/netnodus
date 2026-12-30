@@ -1,0 +1,19 @@
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Go
+server/bin/
+server/data/
+*.exe
+*.out
+
+# Rust
+desktop/target/
+
+# Flutter
+mobile/build/
+mobile/.dart_tool/
+mobile/.packages
