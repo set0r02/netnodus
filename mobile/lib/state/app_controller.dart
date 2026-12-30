@@ -17,6 +17,8 @@ class AppController extends ChangeNotifier {
   StreamSubscription<Envelope>? _msgSub;
   StreamSubscription<bool>? _connSub;
   Timer? _statusPollTimer;
+  Timer? _reconnectTimer;
+  bool _hasConnectedOnce = false;
 
   String serverUrl = 'ws://192.168.1.2:8080/ws';
   bool serverConnected = false;
@@ -43,10 +45,16 @@ class AppController extends ChangeNotifier {
     _msgSub = _client.messages.listen(_onEnvelope);
     _connSub = _client.connectionState.listen((connected) {
       serverConnected = connected;
-      if (!connected) {
+      if (connected) {
+        _reconnectTimer?.cancel();
+      } else {
         activeSessionId = null;
         waitingForAccept = false;
         latestFrame = null;
+        if (_hasConnectedOnce) {
+          statusBanner = 'Переподключение к серверу...';
+          _scheduleAutoReconnect();
+        }
       }
       notifyListeners();
     });
@@ -64,6 +72,8 @@ class AppController extends ChangeNotifier {
 
     try {
       await _client.connect(serverUrl);
+      _hasConnectedOnce = true;
+      _reconnectTimer?.cancel();
       _client.send(
         Envelope(
           type: MsgType.register,
@@ -373,8 +383,20 @@ class AppController extends ChangeNotifier {
     });
   }
 
+  void _scheduleAutoReconnect() {
+    _reconnectTimer?.cancel();
+    _reconnectTimer = Timer.periodic(const Duration(seconds: 3), (timer) {
+      if (serverConnected || connectingToServer) {
+        timer.cancel();
+        return;
+      }
+      connectToServer(serverUrl);
+    });
+  }
+
   @override
   void dispose() {
+    _reconnectTimer?.cancel();
     _statusPollTimer?.cancel();
     _msgSub?.cancel();
     _connSub?.cancel();

@@ -40,17 +40,18 @@ impl AppConfig {
         let stream_fps = env::var("NETNODUS_FPS")
             .ok()
             .and_then(|v| v.parse::<u8>().ok())
-            .unwrap_or(25)
-            .clamp(5, 30);
+            .unwrap_or(60)
+            .clamp(15, 60);
         let jpeg_quality = env::var("NETNODUS_JPEG_QUALITY")
             .ok()
             .and_then(|v| v.parse::<u8>().ok())
-            .unwrap_or(65)
-            .clamp(25, 95);
+            .unwrap_or(82)
+            .clamp(40, 95);
+        // 0 = native full monitor resolution (1080p / 2K / 4K, no downscaling)
         let max_stream_width = env::var("NETNODUS_MAX_WIDTH")
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
-            .unwrap_or(1280);
+            .unwrap_or(0);
 
         Self {
             server_ws_url,

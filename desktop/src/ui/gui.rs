@@ -1,11 +1,12 @@
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::thread;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use eframe::egui::{
-    self, Color32, ColorImage, CornerRadius, FontData, FontDefinitions, FontFamily, RichText,
-    Stroke, TextureHandle, Vec2,
+    self, Align, Color32, ColorImage, CornerRadius, CursorIcon, FontData, FontDefinitions,
+    FontFamily, IconData, RichText, Stroke, TextureHandle, Vec2,
 };
 use tracing::{error, warn};
 
@@ -23,17 +24,20 @@ use crate::power::{self, PowerAction, PowerCommand};
 use crate::session::{ActiveSession, FramePacket, Role};
 use crate::wol;
 
-// Clean minimalist neutral slate dark palette (easy on the eyes)
-const BG_APP: Color32 = Color32::from_rgb(17, 19, 24);         // #111318
-const BG_CARD: Color32 = Color32::from_rgb(24, 28, 36);        // #181C24
-const BG_INPUT: Color32 = Color32::from_rgb(19, 22, 29);       // #13161D
-const BORDER_SUBTLE: Color32 = Color32::from_rgb(40, 46, 58);  // #282E3A
-const ACCENT: Color32 = Color32::from_rgb(16, 185, 129);       // #10B981 refined emerald
-const ACCENT_SOFT: Color32 = Color32::from_rgb(20, 46, 39);    // subtle tint
-const TEXT_PRIMARY: Color32 = Color32::from_rgb(241, 245, 249);// #F1F5F9
-const TEXT_MUTED: Color32 = Color32::from_rgb(148, 163, 184);  // #94A3B8
-const DANGER: Color32 = Color32::from_rgb(239, 68, 68);        // #EF4444
-const WARNING: Color32 = Color32::from_rgb(245, 158, 11);      // #F59E0B
+const APP_ICON_PNG: &[u8] = include_bytes!("../../assets/app_icon.png");
+
+// Refined minimalist dark slate palette (easy on the eyes, symmetrical, clean)
+const BG_APP: Color32 = Color32::from_rgb(15, 17, 23);         // #0F1117
+const BG_CARD: Color32 = Color32::from_rgb(22, 26, 35);        // #161A23
+const BG_INPUT: Color32 = Color32::from_rgb(17, 20, 28);       // #11141C
+const BORDER_SUBTLE: Color32 = Color32::from_rgb(39, 45, 59);  // #272D3B
+const BTN_SECONDARY: Color32 = Color32::from_rgb(33, 39, 52);  // #212734
+const ACCENT: Color32 = Color32::from_rgb(16, 185, 129);       // #10B981
+const ACCENT_SOFT: Color32 = Color32::from_rgb(18, 44, 38);
+const TEXT_PRIMARY: Color32 = Color32::from_rgb(241, 245, 249);
+const TEXT_MUTED: Color32 = Color32::from_rgb(148, 163, 184);
+const DANGER: Color32 = Color32::from_rgb(239, 68, 68);
+const WARNING: Color32 = Color32::from_rgb(245, 158, 11);
 
 enum UiCommand {
     ConnectServer(String),
@@ -72,11 +76,17 @@ enum BackendEvent {
 }
 
 pub fn run(config: AppConfig) -> Result<(), AppError> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("NetNodus")
+        .with_inner_size([920.0, 610.0])
+        .with_min_inner_size([760.0, 520.0]);
+
+    if let Some(icon) = load_window_icon() {
+        viewport = viewport.with_icon(Arc::new(icon));
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("NetNodus")
-            .with_inner_size([940.0, 620.0])
-            .with_min_inner_size([740.0, 500.0]),
+        viewport,
         ..Default::default()
     };
 
@@ -92,10 +102,26 @@ pub fn run(config: AppConfig) -> Result<(), AppError> {
     .map_err(|e| AppError::Input(format!("GUI error: {e}")))
 }
 
+fn load_window_icon() -> Option<IconData> {
+    let img = image::load_from_memory(APP_ICON_PNG).ok()?.to_rgba8();
+    let (width, height) = img.dimensions();
+    Some(IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    })
+}
+
+fn load_logo_texture(ctx: &egui::Context) -> Option<TextureHandle> {
+    let img = image::load_from_memory(APP_ICON_PNG).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    let color_image = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &img.into_raw());
+    Some(ctx.load_texture("netnodus_logo", color_image, egui::TextureOptions::LINEAR))
+}
+
 fn configure_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
-    // Load native Windows Segoe UI for crisp Cyrillic & Latin rendering.
     if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\segoeui.ttf") {
         fonts
             .font_data
@@ -107,7 +133,6 @@ fn configure_fonts(ctx: &egui::Context) {
             .insert(0, "segoe_ui".to_owned());
     }
 
-    // Load Windows Consolas for clean monospace 9-digit Device IDs.
     if let Ok(bytes) = std::fs::read(r"C:\Windows\Fonts\consola.ttf") {
         fonts
             .font_data
@@ -133,35 +158,37 @@ fn apply_minimal_theme(ctx: &egui::Context) {
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
 
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(30, 35, 45);
+    visuals.widgets.inactive.bg_fill = BTN_SECONDARY;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_SUBTLE);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(10);
 
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(38, 45, 58);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(65, 76, 96));
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(44, 52, 68);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.2_f32, ACCENT);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(10);
 
     visuals.widgets.active.bg_fill = ACCENT;
     visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.widgets.active.corner_radius = CornerRadius::same(8);
+    visuals.widgets.active.corner_radius = CornerRadius::same(10);
 
-    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(16, 185, 129, 60);
+    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(16, 185, 129, 65);
     visuals.selection.stroke = Stroke::new(1.2_f32, ACCENT);
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = Vec2::new(10.0, 10.0);
-    style.spacing.button_padding = Vec2::new(14.0, 8.0);
+    style.spacing.button_padding = Vec2::new(16.0, 10.0);
     ctx.set_style(style);
 }
 
 struct NetNodusGui {
     cmd_tx: Sender<UiCommand>,
     evt_rx: Receiver<BackendEvent>,
+    logo_texture: Option<TextureHandle>,
 
     server_url: String,
+    show_settings: bool,
     server_connected: bool,
     own_device_id: String,
     mac_address: String,
@@ -193,6 +220,7 @@ impl NetNodusGui {
     fn new(config: AppConfig, ctx: egui::Context) -> Self {
         let (cmd_tx, cmd_rx) = mpsc::channel::<UiCommand>();
         let (evt_tx, evt_rx) = mpsc::channel::<BackendEvent>();
+        let logo_texture = load_logo_texture(&ctx);
 
         let cached_id = IdentityStore::new(config.identity_file.clone())
             .load()
@@ -213,7 +241,9 @@ impl NetNodusGui {
         Self {
             cmd_tx,
             evt_rx,
+            logo_texture,
             server_url,
+            show_settings: false,
             server_connected: false,
             own_device_id: cached_id,
             mac_address,
@@ -251,7 +281,7 @@ impl NetNodusGui {
                 BackendEvent::Registered(id) => {
                     self.own_device_id = id;
                     self.last_error.clear();
-                    self.notice = "Готов к подключению".into();
+                    self.notice = "Готов к подключению • Нативное качество 60 FPS".into();
                 }
                 BackendEvent::DeviceStatus(st) => {
                     self.last_error.clear();
@@ -268,7 +298,7 @@ impl NetNodusGui {
                     self.frames_count = 0;
                     self.last_error.clear();
                     self.notice = match role {
-                        Role::Host => format!("Идёт трансляция экрана ({} FPS)", self.stream_fps),
+                        Role::Host => "Идёт онлайн-трансляция экрана (60 FPS • Нативное качество)".into(),
                         Role::Client => "Подключено к удалённому ПК".into(),
                     };
                 }
@@ -320,16 +350,23 @@ impl eframe::App for NetNodusGui {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events(ctx);
 
-        // Minimal Top Header
+        // Sleek Minimal Header (App Icon + NetNodus + Online Pill + Settings gear)
         egui::TopBottomPanel::top("top_bar")
             .frame(
                 egui::Frame::new()
                     .fill(BG_CARD)
                     .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .inner_margin(egui::Margin::symmetric(20, 12)),
+                    .inner_margin(egui::Margin::symmetric(24, 14)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    if let Some(logo) = &self.logo_texture {
+                        ui.add(
+                            egui::Image::new((logo.id(), Vec2::splat(30.0)))
+                                .corner_radius(CornerRadius::same(8)),
+                        );
+                        ui.add_space(4.0);
+                    }
                     ui.label(
                         RichText::new("NetNodus")
                             .size(20.0)
@@ -343,30 +380,72 @@ impl eframe::App for NetNodusGui {
                     } else {
                         ("● Оффлайн", DANGER)
                     };
-                    ui.label(RichText::new(badge_txt).size(13.0).color(badge_col));
+                    egui::Frame::new()
+                        .fill(BG_INPUT)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .corner_radius(CornerRadius::same(20))
+                        .inner_margin(egui::Margin::symmetric(12, 4))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(badge_txt).size(12.5).color(badge_col).strong());
+                        });
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Обновить").clicked() {
-                            let _ = self
-                                .cmd_tx
-                                .send(UiCommand::ConnectServer(self.server_url.clone()));
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if secondary_button(ui, "⚙ Настройки").clicked() {
+                            self.show_settings = !self.show_settings;
                         }
-                        ui.add(
-                            egui::TextEdit::singleline(&mut self.server_url)
-                                .desired_width(230.0)
-                                .hint_text("ws://127.0.0.1:8080/ws"),
-                        );
-                        ui.label(RichText::new("Сервер").size(13.0).color(TEXT_MUTED));
                     });
                 });
             });
 
-        // Subtle Footer Status
+        // Settings Modal (keeps the main window super clean!)
+        if self.show_settings {
+            egui::Window::new("Настройки сервера")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .frame(
+                    egui::Frame::new()
+                        .fill(BG_CARD)
+                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                        .corner_radius(CornerRadius::same(14))
+                        .inner_margin(20.0),
+                )
+                .show(ctx, |ui| {
+                    ui.set_width(360.0);
+                    ui.label(
+                        RichText::new("Адрес сервера NetNodus")
+                            .size(14.0)
+                            .strong()
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.label(
+                        RichText::new("По умолчанию: ws://127.0.0.1:8080/ws (локальный сервер). Для удалённого VPS или cloudflared укажите его wss:// адрес.")
+                            .size(12.0)
+                            .color(TEXT_MUTED),
+                    );
+                    ui.add_space(10.0);
+                    centered_input(ui, &mut self.server_url, "ws://127.0.0.1:8080/ws");
+                    ui.add_space(14.0);
+                    ui.horizontal(|ui| {
+                        if primary_button(ui, "Сохранить и подключить", 190.0).clicked() {
+                            let _ = self
+                                .cmd_tx
+                                .send(UiCommand::ConnectServer(self.server_url.clone()));
+                            self.show_settings = false;
+                        }
+                        if secondary_button(ui, "Закрыть").clicked() {
+                            self.show_settings = false;
+                        }
+                    });
+                });
+        }
+
+        // Subtle Footer
         egui::TopBottomPanel::bottom("status_bar")
             .frame(
                 egui::Frame::new()
                     .fill(BG_APP)
-                    .inner_margin(egui::Margin::symmetric(20, 8)),
+                    .inner_margin(egui::Margin::symmetric(24, 10)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -383,7 +462,7 @@ impl eframe::App for NetNodusGui {
             return;
         }
 
-        // Main Clean Dashboard
+        // Main Symmetrical Dashboard
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(BG_APP).inner_margin(24.0))
             .show(ctx, |ui| {
@@ -392,7 +471,7 @@ impl eframe::App for NetNodusGui {
                     egui::Frame::new()
                         .fill(ACCENT_SOFT)
                         .stroke(Stroke::new(1.5_f32, ACCENT))
-                        .corner_radius(CornerRadius::same(12))
+                        .corner_radius(CornerRadius::same(14))
                         .inner_margin(16.0)
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
@@ -414,200 +493,131 @@ impl eframe::App for NetNodusGui {
                                         .color(TEXT_MUTED),
                                     );
                                 });
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new("Отклонить").color(Color32::WHITE),
-                                                )
-                                                .fill(DANGER),
-                                            )
-                                            .clicked()
-                                        {
-                                            let _ = self.cmd_tx.send(UiCommand::RespondIncoming {
-                                                session_id: inc.session_id.clone(),
-                                                accepted: false,
-                                                fps: self.stream_fps,
-                                                quality: self.jpeg_quality,
-                                                max_width: self.max_stream_width,
-                                            });
-                                            self.incoming = None;
-                                        }
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new("Принять")
-                                                        .strong()
-                                                        .color(Color32::WHITE),
-                                                )
-                                                .fill(ACCENT),
-                                            )
-                                            .clicked()
-                                        {
-                                            let _ = self.cmd_tx.send(UiCommand::RespondIncoming {
-                                                session_id: inc.session_id.clone(),
-                                                accepted: true,
-                                                fps: self.stream_fps,
-                                                quality: self.jpeg_quality,
-                                                max_width: self.max_stream_width,
-                                            });
-                                        }
-                                    },
-                                );
+                                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                                    if danger_button(ui, "Отклонить", 110.0).clicked() {
+                                        let _ = self.cmd_tx.send(UiCommand::RespondIncoming {
+                                            session_id: inc.session_id.clone(),
+                                            accepted: false,
+                                            fps: self.stream_fps,
+                                            quality: self.jpeg_quality,
+                                            max_width: self.max_stream_width,
+                                        });
+                                        self.incoming = None;
+                                    }
+                                    if primary_button(ui, "Принять", 110.0).clicked() {
+                                        let _ = self.cmd_tx.send(UiCommand::RespondIncoming {
+                                            session_id: inc.session_id.clone(),
+                                            accepted: true,
+                                            fps: self.stream_fps,
+                                            quality: self.jpeg_quality,
+                                            max_width: self.max_stream_width,
+                                        });
+                                    }
+                                });
                             });
                         });
-                    ui.add_space(16.0);
+                    ui.add_space(18.0);
                 }
 
+                // Top Row: 2 perfectly symmetrical equal-width cards
                 ui.columns(2, |cols| {
                     // LEFT CARD: THIS PC
                     card_frame().show(&mut cols[0], |ui| {
-                        ui.label(
-                            RichText::new("Ваш код доступа")
-                                .size(16.0)
-                                .strong()
-                                .color(TEXT_PRIMARY),
-                        );
-                        ui.label(
-                            RichText::new("Постоянный ID этого компьютера")
-                                .size(12.5)
-                                .color(TEXT_MUTED),
-                        );
-                        ui.add_space(14.0);
-
-                        let display_id = if self.own_device_id.is_empty() {
-                            "Ожидание сервера...".to_string()
-                        } else {
-                            format_id(&self.own_device_id)
-                        };
-
-                        egui::Frame::new()
-                            .fill(BG_INPUT)
-                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(egui::Margin::symmetric(16, 14))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(&display_id)
-                                            .size(if self.own_device_id.is_empty() {
-                                                18.0
-                                            } else {
-                                                30.0
-                                            })
-                                            .strong()
-                                            .color(if self.own_device_id.is_empty() {
-                                                TEXT_MUTED
-                                            } else {
-                                                TEXT_PRIMARY
-                                            })
-                                            .monospace(),
-                                    );
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if !self.own_device_id.is_empty()
-                                                && ui.button("Копировать").clicked()
-                                            {
-                                                ui.ctx().copy_text(display_id);
-                                                self.notice = "Код скопирован".into();
-                                            }
-                                        },
-                                    );
-                                });
-                            });
-
-                        if !self.mac_address.is_empty() {
-                            ui.add_space(6.0);
+                        ui.set_min_height(265.0);
+                        ui.vertical_centered(|ui| {
                             ui.label(
-                                RichText::new(format!("MAC-адрес (WoL): {}", self.mac_address))
-                                    .size(12.0)
-                                    .color(TEXT_MUTED),
-                            );
-                        }
-
-                        ui.add_space(18.0);
-                        ui.separator();
-                        ui.add_space(12.0);
-
-                        ui.label(
-                            RichText::new("Параметры трансляции")
-                                .size(14.0)
-                                .strong()
-                                .color(TEXT_PRIMARY),
-                        );
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Кадры/сек:").color(TEXT_MUTED));
-                            for fps in [15u8, 25, 30] {
-                                ui.selectable_value(&mut self.stream_fps, fps, format!("{fps} FPS"));
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("Качество:").color(TEXT_MUTED));
-                            ui.selectable_value(&mut self.max_stream_width, 1280, "720p (плавно)");
-                            ui.selectable_value(&mut self.max_stream_width, 1920, "1080p (чётко)");
-                        });
-
-                        if self.active_role == Some(Role::Host) {
-                            ui.add_space(16.0);
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new("● Идёт трансляция экрана")
-                                        .color(ACCENT)
-                                        .strong(),
-                                );
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new("Завершить")
-                                                        .color(Color32::WHITE),
-                                                )
-                                                .fill(DANGER),
-                                            )
-                                            .clicked()
-                                        {
-                                            let _ = self.cmd_tx.send(UiCommand::DisconnectSession);
-                                        }
-                                    },
-                                );
-                            });
-                        }
-                    });
-
-                    // RIGHT COLUMN: CONNECT TO ANOTHER PC + LOCATE PHONE
-                    cols[1].vertical(|ui| {
-                        card_frame().show(ui, |ui| {
-                            ui.label(
-                                RichText::new("Подключиться к ПК")
-                                    .size(16.0)
+                                RichText::new("Ваш код доступа")
+                                    .size(17.0)
                                     .strong()
                                     .color(TEXT_PRIMARY),
                             );
                             ui.label(
-                                RichText::new("Введите 9-значный код удалённого компьютера")
+                                RichText::new("Постоянный ID этого компьютера")
                                     .size(12.5)
                                     .color(TEXT_MUTED),
                             );
-                            ui.add_space(12.0);
+                            ui.add_space(18.0);
 
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.target_code)
-                                        .hint_text("482 915 307")
-                                        .desired_width(210.0),
+                            let display_id = if self.own_device_id.is_empty() {
+                                "Ожидание сервера...".to_string()
+                            } else {
+                                format_id(&self.own_device_id)
+                            };
+
+                            egui::Frame::new()
+                                .fill(BG_INPUT)
+                                .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                .corner_radius(CornerRadius::same(12))
+                                .inner_margin(egui::Margin::symmetric(20, 18))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.vertical_centered(|ui| {
+                                        ui.label(
+                                            RichText::new(&display_id)
+                                                .size(if self.own_device_id.is_empty() {
+                                                    18.0
+                                                } else {
+                                                    32.0
+                                                })
+                                                .strong()
+                                                .color(if self.own_device_id.is_empty() {
+                                                    TEXT_MUTED
+                                                } else {
+                                                    TEXT_PRIMARY
+                                                })
+                                                .monospace(),
+                                        );
+                                    });
+                                });
+
+                            ui.add_space(14.0);
+
+                            if self.active_role == Some(Role::Host) {
+                                ui.label(
+                                    RichText::new("● Идёт онлайн-трансляция (60 FPS)")
+                                        .color(ACCENT)
+                                        .strong(),
                                 );
-                                if ui.button("Проверить").clicked() {
-                                    let _ = self
-                                        .cmd_tx
-                                        .send(UiCommand::CheckStatus(self.target_code.clone()));
+                                ui.add_space(6.0);
+                                if danger_button(ui, "Завершить сессию", 200.0).clicked() {
+                                    let _ = self.cmd_tx.send(UiCommand::DisconnectSession);
                                 }
-                            });
+                            } else if !self.own_device_id.is_empty() {
+                                if primary_button(ui, "Скопировать код", 200.0).clicked() {
+                                    ui.ctx().copy_text(display_id);
+                                    self.notice = "Код скопирован в буфер обмена".into();
+                                }
+                            }
+
+                            if !self.mac_address.is_empty() {
+                                ui.add_space(12.0);
+                                ui.label(
+                                    RichText::new(format!("MAC: {}", self.mac_address))
+                                        .size(11.5)
+                                        .color(TEXT_MUTED),
+                                );
+                            }
+                        });
+                    });
+
+                    // RIGHT CARD: CONNECT TO ANOTHER PC
+                    card_frame().show(&mut cols[1], |ui| {
+                        ui.set_min_height(265.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                RichText::new("Подключиться к ПК")
+                                    .size(17.0)
+                                    .strong()
+                                    .color(TEXT_PRIMARY),
+                            );
+                            ui.label(
+                                RichText::new("Введите 9-значный код другого компьютера")
+                                    .size(12.5)
+                                    .color(TEXT_MUTED),
+                            );
+                            ui.add_space(18.0);
+
+                            centered_input(ui, &mut self.target_code, "482 915 307");
 
                             if let Some(st) = &self.target_status {
                                 ui.add_space(8.0);
@@ -616,83 +626,98 @@ impl eframe::App for NetNodusGui {
                                 } else {
                                     (format!("● {} — Выключен", st.device_name), WARNING)
                                 };
-                                ui.label(RichText::new(txt).size(13.0).color(col));
+                                ui.label(RichText::new(txt).size(13.0).color(col).strong());
+                            } else {
+                                ui.add_space(16.0);
                             }
 
-                            ui.add_space(12.0);
+                            ui.add_space(10.0);
+                            if primary_button(ui, "Подключиться к экрану", 240.0).clicked() {
+                                let _ = self
+                                    .cmd_tx
+                                    .send(UiCommand::RequestConnect(self.target_code.clone()));
+                            }
+                            ui.add_space(8.0);
                             ui.horizontal(|ui| {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new("Подключиться")
-                                                .strong()
-                                                .color(Color32::WHITE),
-                                        )
-                                        .fill(ACCENT),
-                                    )
-                                    .clicked()
-                                {
+                                let w = (ui.available_width() - 10.0) / 2.0;
+                                if secondary_button_sized(ui, "Проверить статус", w).clicked() {
                                     let _ = self
                                         .cmd_tx
-                                        .send(UiCommand::RequestConnect(self.target_code.clone()));
+                                        .send(UiCommand::CheckStatus(self.target_code.clone()));
                                 }
-                                if ui.button("Включить (WoL)").clicked() {
+                                if secondary_button_sized(ui, "Включить (WoL)", w).clicked() {
                                     let _ = self
                                         .cmd_tx
                                         .send(UiCommand::RequestWol(self.target_code.clone()));
                                 }
                             });
                         });
+                    });
+                });
 
-                        ui.add_space(16.0);
+                ui.add_space(18.0);
 
-                        card_frame().show(ui, |ui| {
+                // Bottom Symmetrical Wide Card: Find Phone
+                card_frame().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
                             ui.label(
                                 RichText::new("Поиск телефона")
                                     .size(16.0)
                                     .strong()
                                     .color(TEXT_PRIMARY),
                             );
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.phone_code)
-                                        .hint_text("9-значный ID телефона")
-                                        .desired_width(210.0),
-                                );
-                                if ui.button("Найти").clicked() {
-                                    let _ = self
-                                        .cmd_tx
-                                        .send(UiCommand::RequestLocation(self.phone_code.clone()));
-                                }
-                            });
-                            if let Some(loc) = &self.phone_location {
-                                ui.add_space(8.0);
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} • Батарея {}% • ±{:.0} м",
-                                        if loc.online { "В сети" } else { "Не в сети" },
-                                        loc.battery,
-                                        loc.accuracy
-                                    ))
-                                    .size(13.0)
+                            ui.label(
+                                RichText::new("Узнайте местоположение и заряд батареи телефона")
+                                    .size(12.0)
                                     .color(TEXT_MUTED),
-                                );
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if primary_button(ui, "Найти", 110.0).clicked() {
+                                let _ = self
+                                    .cmd_tx
+                                    .send(UiCommand::RequestLocation(self.phone_code.clone()));
+                            }
+                            ui.add_sized(
+                                Vec2::new(220.0, 38.0),
+                                egui::TextEdit::singleline(&mut self.phone_code)
+                                    .horizontal_align(Align::Center)
+                                    .vertical_align(Align::Center)
+                                    .hint_text("9-значный ID телефона"),
+                            );
+                        });
+                    });
+
+                    if let Some(loc) = &self.phone_location {
+                        ui.add_space(10.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}  •  Батарея {}%  •  Точность ±{:.0} м  •  {:.5}, {:.5}",
+                                    if loc.online { "● В сети" } else { "● Оффлайн" },
+                                    loc.battery,
+                                    loc.accuracy,
+                                    loc.lat,
+                                    loc.lng
+                                ))
+                                .size(13.0)
+                                .color(TEXT_PRIMARY),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                                 let url = format!(
                                     "https://www.openstreetmap.org/?mlat={}&mlon={}#map=16/{}/{}",
                                     loc.lat, loc.lng, loc.lat, loc.lng
                                 );
                                 ui.hyperlink_to(
-                                    RichText::new(format!(
-                                        "Открыть на карте ({:.5}, {:.5})",
-                                        loc.lat, loc.lng
-                                    ))
-                                    .color(ACCENT),
+                                    RichText::new("Открыть на карте →").color(ACCENT).strong(),
                                     url,
                                 );
-                            }
+                            });
                         });
-                    });
+                    }
                 });
             });
     }
@@ -705,17 +730,11 @@ impl NetNodusGui {
                 egui::Frame::new()
                     .fill(BG_CARD)
                     .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-                    .inner_margin(egui::Margin::symmetric(14, 8)),
+                    .inner_margin(egui::Margin::symmetric(14, 10)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Отключиться").color(Color32::WHITE))
-                                .fill(DANGER),
-                        )
-                        .clicked()
-                    {
+                    if danger_button(ui, "Отключиться", 115.0).clicked() {
                         let _ = self.cmd_tx.send(UiCommand::DisconnectSession);
                     }
                     ui.label(
@@ -727,12 +746,14 @@ impl NetNodusGui {
                         .color(TEXT_MUTED),
                     );
                     ui.separator();
-                    let resp = ui.add(
+                    let resp = ui.add_sized(
+                        Vec2::new(240.0, 34.0),
                         egui::TextEdit::singleline(&mut self.remote_text_input)
-                            .hint_text("Ввести текст на удалённый ПК...")
-                            .desired_width(220.0),
+                            .horizontal_align(Align::Center)
+                            .vertical_align(Align::Center)
+                            .hint_text("Ввести текст на удалённый ПК..."),
                     );
-                    if (ui.button("Печать").clicked()
+                    if (secondary_button(ui, "Печать").clicked()
                         || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))))
                         && !self.remote_text_input.is_empty()
                     {
@@ -741,11 +762,11 @@ impl NetNodusGui {
                             .cmd_tx
                             .send(UiCommand::SendInput(InputEvent::TextInput { text }));
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Выключить ПК").clicked() {
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if secondary_button(ui, "Выключить ПК").clicked() {
                             let _ = self.cmd_tx.send(UiCommand::SendPower(PowerAction::Shutdown));
                         }
-                        if ui.button("Перезагрузить").clicked() {
+                        if secondary_button(ui, "Перезагрузить").clicked() {
                             let _ = self.cmd_tx.send(UiCommand::SendPower(PowerAction::Restart));
                         }
                     });
@@ -771,16 +792,7 @@ impl NetNodusGui {
                             let x_norm = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
                             let y_norm = ((pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
 
-                            if resp.double_clicked() {
-                                let _ = self.cmd_tx.send(UiCommand::SendInput(
-                                    InputEvent::MouseMoveAbsolute { x_norm, y_norm },
-                                ));
-                                let _ = self.cmd_tx.send(UiCommand::SendInput(
-                                    InputEvent::MouseDoubleClick {
-                                        button: MouseButton::Left,
-                                    },
-                                ));
-                            } else if resp.clicked() {
+                            if resp.clicked() {
                                 let _ = self.cmd_tx.send(UiCommand::SendInput(
                                     InputEvent::MouseMoveAbsolute { x_norm, y_norm },
                                 ));
@@ -818,8 +830,58 @@ fn card_frame() -> egui::Frame {
     egui::Frame::new()
         .fill(BG_CARD)
         .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(20.0)
+        .corner_radius(CornerRadius::same(16))
+        .inner_margin(22.0)
+}
+
+fn centered_input(ui: &mut egui::Ui, value: &mut String, hint: &str) {
+    ui.add_sized(
+        Vec2::new(ui.available_width(), 44.0),
+        egui::TextEdit::singleline(value)
+            .font(egui::FontId::monospace(18.0))
+            .horizontal_align(Align::Center)
+            .vertical_align(Align::Center)
+            .hint_text(hint),
+    );
+}
+
+fn primary_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response {
+    ui.add_sized(
+        Vec2::new(width, 40.0),
+        egui::Button::new(RichText::new(label).size(14.5).strong().color(Color32::WHITE))
+            .fill(ACCENT)
+            .corner_radius(CornerRadius::same(10)),
+    )
+    .on_hover_cursor(CursorIcon::PointingHand)
+}
+
+fn danger_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response {
+    ui.add_sized(
+        Vec2::new(width, 40.0),
+        egui::Button::new(RichText::new(label).size(14.0).strong().color(Color32::WHITE))
+            .fill(DANGER)
+            .corner_radius(CornerRadius::same(10)),
+    )
+    .on_hover_cursor(CursorIcon::PointingHand)
+}
+
+fn secondary_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(label).size(13.5).color(TEXT_PRIMARY))
+            .fill(BTN_SECONDARY)
+            .corner_radius(CornerRadius::same(10)),
+    )
+    .on_hover_cursor(CursorIcon::PointingHand)
+}
+
+fn secondary_button_sized(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response {
+    ui.add_sized(
+        Vec2::new(width, 38.0),
+        egui::Button::new(RichText::new(label).size(13.5).color(TEXT_PRIMARY))
+            .fill(BTN_SECONDARY)
+            .corner_radius(CornerRadius::same(10)),
+    )
+    .on_hover_cursor(CursorIcon::PointingHand)
 }
 
 fn spawn_backend_thread(
@@ -850,7 +912,6 @@ fn spawn_backend_thread(
                             if let Some(mut s) = active_session.take() {
                                 s.stop();
                             }
-                            client = None;
                             last_reconnect = std::time::Instant::now();
                             client = try_connect_and_register(
                                 &current_url,
@@ -1001,10 +1062,17 @@ fn spawn_backend_thread(
                 }
 
                 if let Some(c) = client.as_mut() {
-                    match tokio::time::timeout(std::time::Duration::from_millis(15), c.recv()).await
+                    match tokio::time::timeout(std::time::Duration::from_millis(12), c.recv()).await
                     {
                         Ok(Some(env)) => {
-                            handle_ws_event(env, c, &config, &identity_store, &mut active_session, &emit);
+                            handle_ws_event(
+                                env,
+                                c,
+                                &config,
+                                &identity_store,
+                                &mut active_session,
+                                &emit,
+                            );
                         }
                         Ok(None) => {
                             client = None;
@@ -1016,7 +1084,6 @@ fn spawn_backend_thread(
                         Err(_) => {}
                     }
                 } else {
-                    // Auto-reconnect every 3 seconds if server was started after Desktop GUI.
                     if last_reconnect.elapsed() >= std::time::Duration::from_secs(3) {
                         last_reconnect = std::time::Instant::now();
                         client = try_connect_and_register(
@@ -1203,8 +1270,6 @@ fn handle_ws_event(
         msg_type::ERROR => {
             if let Some(p) = env.payload {
                 if let Ok(err) = serde_json::from_value::<ErrorMessage>(p) {
-                    // If server store was reset and doesn't recognize old cached device_id,
-                    // automatically re-register using hardware_id so the user ALWAYS gets a code!
                     if err.code == "device_not_found" {
                         let req = RegisterRequest {
                             device_id: None,

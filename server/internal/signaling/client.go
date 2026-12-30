@@ -11,11 +11,11 @@ import (
 )
 
 const (
-	writeWait      = 10 * time.Second
-	pongWait       = 60 * time.Second
-	pingPeriod     = 30 * time.Second
-	maxMessageSize = 4 * 1024 * 1024 // 4 MB for high-resolution relayed frames & SDP
-	sendBufferSize = 64
+	writeWait      = 20 * time.Second
+	pongWait       = 90 * time.Second
+	pingPeriod     = 25 * time.Second
+	maxMessageSize = 8 * 1024 * 1024 // 8 MB for native high-resolution frames
+	sendBufferSize = 128
 )
 
 type client struct {
@@ -41,14 +41,24 @@ func (c *client) sendMsg(msgType string, payload any) {
 		log.Printf("encode %s error: %v", msgType, err)
 		return
 	}
-	c.enqueue(data)
+	c.enqueue(data, false)
+}
+
+// sendDroppable is used for high-frequency video frames: if the client's send buffer
+// is full due to a brief Wi-Fi hiccup, drop the stale frame instead of disconnecting the client!
+func (c *client) sendDroppable(msgType string, payload any) {
+	data, err := protocol.Encode(msgType, payload)
+	if err != nil {
+		return
+	}
+	c.enqueue(data, true)
 }
 
 func (c *client) sendError(code, msg string) {
 	c.sendMsg(protocol.TypeError, protocol.ErrorMessage{Code: code, Message: msg})
 }
 
-func (c *client) enqueue(data []byte) {
+func (c *client) enqueue(data []byte, droppable bool) {
 	c.closeMu.Lock()
 	defer c.closeMu.Unlock()
 	if c.closed {
@@ -57,9 +67,19 @@ func (c *client) enqueue(data []byte) {
 	select {
 	case c.send <- data:
 	default:
-		log.Printf("dropping slow client %s", c.deviceID)
-		c.closed = true
-		close(c.send)
+		if droppable {
+			// Drop stale frame silently — keep the WebSocket connection alive!
+			return
+		}
+		// For control messages, evict one old queued item and push the control message.
+		select {
+		case <-c.send:
+		default:
+		}
+		select {
+		case c.send <- data:
+		default:
+		}
 	}
 }
 
