@@ -17,6 +17,7 @@ pub mod msg_type {
     pub const LOCATION_RESPONSE: &str = "location_response";
     pub const WOL_REQUEST: &str = "wol_request";
     pub const WOL_INFO: &str = "wol_info";
+    pub const RING_REQUEST: &str = "ring_request";
     pub const ERROR: &str = "error";
 }
 
@@ -148,6 +149,12 @@ pub struct WolInfo {
     pub target_id: String,
     pub mac_address: String,
     pub online: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RingRequest {
+    pub target_id: String,
+    pub duration_ms: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
