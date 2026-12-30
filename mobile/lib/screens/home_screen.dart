@@ -353,44 +353,6 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
 
-          const SizedBox(height: 16),
-
-          // Location reporting card (Find My Phone from PC)
-          Card(
-            child: ListTile(
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 16,
-                vertical: 8,
-              ),
-              leading: const CircleAvatar(
-                backgroundColor: NeonTheme.bgSurface,
-                child: Icon(
-                  Icons.my_location_rounded,
-                  color: NeonTheme.neonGreen,
-                ),
-              ),
-              title: const Text(
-                'Поиск телефона с ПК',
-                style: TextStyle(fontWeight: FontWeight.w700),
-              ),
-              subtitle: const Text(
-                'Отправляет геопозицию на сервер, чтобы найти телефон с ПК',
-                style: TextStyle(fontSize: 12, color: NeonTheme.textSecondary),
-              ),
-              trailing: IconButton(
-                icon: const Icon(Icons.send_rounded, color: NeonTheme.neonGreen),
-                onPressed: _ctrl.serverConnected
-                    ? () => _ctrl.reportPhoneLocation(
-                          lat: 55.7558,
-                          lng: 37.6173,
-                          accuracy: 10.0,
-                          battery: 85,
-                        )
-                    : null,
-              ),
-            ),
-          ),
-
           if (_ctrl.statusBanner != null) ...[
             const SizedBox(height: 12),
             Text(
