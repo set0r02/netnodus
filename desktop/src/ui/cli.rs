@@ -338,6 +338,7 @@ fn handle_command(
                         session_id,
                         config.stream_fps,
                         config.jpeg_quality,
+                        config.max_stream_width,
                         move |e| sender.send(e),
                     ));
                     println!(
@@ -479,7 +480,7 @@ fn handle_command(
             } else {
                 arg
             };
-            let mut cap = capture::default_capturer(config.jpeg_quality);
+            let mut cap = capture::default_capturer(config.jpeg_quality, config.max_stream_width);
             match cap.capture_frame() {
                 Ok(frame) => {
                     if let Some(parent) = Path::new(path).parent() {

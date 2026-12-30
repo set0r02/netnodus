@@ -14,6 +14,7 @@ pub struct AppConfig {
     pub mac_address: String,
     pub stream_fps: u8,
     pub jpeg_quality: u8,
+    pub max_stream_width: u32,
 }
 
 impl AppConfig {
@@ -39,13 +40,17 @@ impl AppConfig {
         let stream_fps = env::var("NETNODUS_FPS")
             .ok()
             .and_then(|v| v.parse::<u8>().ok())
-            .unwrap_or(10)
-            .clamp(1, 30);
+            .unwrap_or(25)
+            .clamp(5, 30);
         let jpeg_quality = env::var("NETNODUS_JPEG_QUALITY")
             .ok()
             .and_then(|v| v.parse::<u8>().ok())
-            .unwrap_or(60)
-            .clamp(20, 95);
+            .unwrap_or(65)
+            .clamp(25, 95);
+        let max_stream_width = env::var("NETNODUS_MAX_WIDTH")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(1280);
 
         Self {
             server_ws_url,
@@ -55,6 +60,7 @@ impl AppConfig {
             mac_address,
             stream_fps,
             jpeg_quality,
+            max_stream_width,
         }
     }
 }

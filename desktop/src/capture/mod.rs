@@ -24,15 +24,16 @@ pub fn enable_dpi_awareness() {
     windows_gdi::enable_dpi_awareness();
 }
 
-/// Creates the default platform screen capturer (Win32 GDI + JPEG on Windows).
-pub fn default_capturer(jpeg_quality: u8) -> Box<dyn Capturer> {
+/// Creates the default platform screen capturer.
+/// `max_width` limits stream width (e.g., 1280 for fast 25-30 FPS 720p, or 0 for native).
+pub fn default_capturer(jpeg_quality: u8, max_width: u32) -> Box<dyn Capturer> {
     #[cfg(windows)]
     {
-        Box::new(windows_gdi::WindowsGdiCapturer::new(jpeg_quality))
+        Box::new(windows_gdi::WindowsGdiCapturer::new(jpeg_quality, max_width))
     }
     #[cfg(not(windows))]
     {
-        let _ = jpeg_quality;
+        let _ = (jpeg_quality, max_width);
         Box::new(UnsupportedCapturer)
     }
 }
