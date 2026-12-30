@@ -24,6 +24,8 @@ const (
 	TypeWolInfo             = "wol_info"
 	TypeRingRequest         = "ring_request"
 	TypeRingPhone           = "ring_phone"
+	TypePowerRequest        = "power_request"
+	TypePowerCommand        = "power_command"
 	TypeError               = "error"
 )
 
@@ -152,6 +154,17 @@ type RingRequest struct {
 type RingPhone struct {
 	FromID     string `json:"from_id"`
 	DurationMs int    `json:"duration_ms"`
+}
+
+type PowerRequest struct {
+	TargetID string `json:"target_id"`
+	Action   string `json:"action"` // "shutdown" | "restart" | "sleep"
+}
+
+type PowerCommandMsg struct {
+	FromID       string `json:"from_id"`
+	FromPlatform string `json:"from_platform"`
+	Action       string `json:"action"`
 }
 
 type ErrorMessage struct {

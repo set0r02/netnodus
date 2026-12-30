@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"netnodus/server/internal/config"
+	"netnodus/server/internal/dashboard"
 	"netnodus/server/internal/devices"
 	"netnodus/server/internal/health"
 	"netnodus/server/internal/signaling"
@@ -20,6 +21,8 @@ import (
 
 func main() {
 	cfg := config.Load()
+	startedAt := time.Now().UTC()
+	lanIPs := detectLocalIPv4s()
 
 	deviceStore, err := devices.NewFileStore(cfg.DataFile)
 	if err != nil {
@@ -28,7 +31,15 @@ func main() {
 	deviceManager := devices.NewManager(deviceStore)
 	hub := signaling.NewHub(deviceManager)
 
+	dashInfo := dashboard.ServerInfo{
+		StartedAt:  startedAt,
+		ListenAddr: cfg.ListenAddr,
+		LanIPs:     lanIPs,
+	}
+
 	mux := http.NewServeMux()
+	mux.HandleFunc("/", dashboard.UIHandler())
+	mux.HandleFunc("/api/dashboard", dashboard.APIHandler(dashInfo, hub, deviceManager))
 	mux.HandleFunc("/health", health.Handler(hub, deviceManager))
 	mux.HandleFunc("/ws", hub.ServeWS)
 
@@ -38,7 +49,7 @@ func main() {
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
-	printStartupBanner(cfg.ListenAddr, cfg.DataFile)
+	printStartupBanner(cfg.ListenAddr, cfg.DataFile, lanIPs)
 
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -58,7 +69,7 @@ func main() {
 	}
 }
 
-func printStartupBanner(listenAddr, dataFile string) {
+func printStartupBanner(listenAddr, dataFile string, lanIPs []string) {
 	port := listenAddr
 	if idx := strings.LastIndex(listenAddr, ":"); idx >= 0 {
 		port = listenAddr[idx+1:]
@@ -66,10 +77,10 @@ func printStartupBanner(listenAddr, dataFile string) {
 
 	fmt.Println("======================================================")
 	fmt.Println("  NetNodus Signaling Server Online!")
+	fmt.Printf("  Web UI Panel: http://127.0.0.1:%s/\n", port)
 	fmt.Printf("  Registry    : %s\n", dataFile)
 	fmt.Printf("  PC (local)  : ws://127.0.0.1:%s/ws\n", port)
 
-	lanIPs := detectLocalIPv4s()
 	if len(lanIPs) == 0 {
 		fmt.Printf("  Phone (WiFi): ws://<your-pc-ip>:%s/ws\n", port)
 	} else {
@@ -80,12 +91,11 @@ func printStartupBanner(listenAddr, dataFile string) {
 			}
 			fmt.Printf("  %s: ws://%s:%s/ws\n", label, ip, port)
 		}
-		fmt.Printf("  Healthcheck : http://%s:%s/health\n", lanIPs[0], port)
+		fmt.Printf("  Web UI (LAN): http://%s:%s/\n", lanIPs[0], port)
 	}
 	fmt.Println("======================================================")
 }
 
-// detectLocalIPv4s returns active non-loopback IPv4 addresses, prioritizing home LAN 192.168.x.x.
 func detectLocalIPv4s() []string {
 	ifaces, err := net.Interfaces()
 	if err != nil {
@@ -123,7 +133,6 @@ func detectLocalIPv4s() []string {
 				continue
 			}
 			s := ip4.String()
-			// Prioritize typical home router LAN (192.168.0.x / 192.168.1.x), skip VirtualBox host-only .56.1
 			if strings.HasPrefix(s, "192.168.") && !strings.HasPrefix(s, "192.168.56.") {
 				preferred = append(preferred, s)
 			} else {

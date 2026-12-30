@@ -20,6 +20,7 @@ class MsgType {
   static const String wolInfo = 'wol_info';
   static const String ringRequest = 'ring_request';
   static const String ringPhone = 'ring_phone';
+  static const String powerRequest = 'power_request';
   static const String error = 'error';
 }
 

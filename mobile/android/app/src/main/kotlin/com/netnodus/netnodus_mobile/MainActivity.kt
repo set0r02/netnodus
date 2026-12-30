@@ -2,23 +2,28 @@ package com.netnodus.netnodus_mobile
 
 import android.Manifest
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.security.MessageDigest
 
 class MainActivity : FlutterActivity() {
     private val channelName = "netnodus/device"
     private val locationPermCode = 4001
+    private val prefsName = "netnodus_prefs"
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -26,6 +31,38 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "getHardwareId" -> {
+                        val androidId = Settings.Secure.getString(
+                            contentResolver,
+                            Settings.Secure.ANDROID_ID
+                        ) ?: "unknown-android"
+                        val digest = MessageDigest.getInstance("SHA-256")
+                            .digest("netnodus-android-v1:$androidId".toByteArray())
+                        val hex = digest.joinToString("") { "%02x".format(it) }
+                        result.success(hex)
+                    }
+                    "getPrefs" -> {
+                        val prefs = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+                        result.success(
+                            mapOf(
+                                "server_url" to (prefs.getString("server_url", "") ?: ""),
+                                "device_id" to (prefs.getString("device_id", "") ?: ""),
+                                "device_secret" to (prefs.getString("device_secret", "") ?: ""),
+                                "last_target_code" to (prefs.getString("last_target_code", "") ?: "")
+                            )
+                        )
+                    }
+                    "savePref" -> {
+                        val key = call.argument<String>("key")
+                        val value = call.argument<String>("value") ?: ""
+                        if (key != null) {
+                            getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+                                .edit()
+                                .putString(key, value)
+                                .apply()
+                        }
+                        result.success(true)
+                    }
                     "getBatteryLevel" -> {
                         val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
                         val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
@@ -77,6 +114,20 @@ class MainActivity : FlutterActivity() {
                             }, (durationMs + 150).toLong())
                             result.success(true)
                         } catch (e: Exception) {
+                            result.success(false)
+                        }
+                    }
+                    "openUrl" -> {
+                        val url = call.argument<String>("url")
+                        if (url != null) {
+                            try {
+                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                                startActivity(intent)
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.success(false)
+                            }
+                        } else {
                             result.success(false)
                         }
                     }

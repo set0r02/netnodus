@@ -8,11 +8,43 @@ import 'package:netnodus_mobile/network/protocol.dart';
 import 'package:netnodus_mobile/network/signaling_client.dart';
 import 'package:netnodus_mobile/wol/wake_on_lan.dart';
 
-/// Central application state coordinating server connection, target PC status,
-/// Wake-on-LAN, remote desktop frames, input events, and remote power control.
+class PhoneLocationResult {
+  final String targetId;
+  final bool online;
+  final double lat;
+  final double lng;
+  final double accuracy;
+  final int battery;
+  final String updatedAt;
+
+  const PhoneLocationResult({
+    required this.targetId,
+    required this.online,
+    required this.lat,
+    required this.lng,
+    required this.accuracy,
+    required this.battery,
+    required this.updatedAt,
+  });
+
+  factory PhoneLocationResult.fromJson(Map<String, dynamic> json) {
+    return PhoneLocationResult(
+      targetId: json['target_id'] as String? ?? '',
+      online: json['online'] as bool? ?? false,
+      lat: (json['lat'] as num?)?.toDouble() ?? 0.0,
+      lng: (json['lng'] as num?)?.toDouble() ?? 0.0,
+      accuracy: (json['accuracy'] as num?)?.toDouble() ?? 0.0,
+      battery: (json['battery'] as num?)?.toInt() ?? 0,
+      updatedAt: json['updated_at'] as String? ?? '',
+    );
+  }
+}
+
+/// Central application state coordinating server connection, permanent phone identity,
+/// saved server URL, target PC status, Wake-on-LAN, remote desktop, power, and Find Phone.
 class AppController extends ChangeNotifier {
   final SignalingClient _client = SignalingClient();
-  late final LocationReporter _locationReporter;
+  late final LocationReporter _deviceBridge;
 
   StreamSubscription<Envelope>? _msgSub;
   StreamSubscription<bool>? _connSub;
@@ -21,15 +53,19 @@ class AppController extends ChangeNotifier {
   Timer? _locationTimer;
   bool _hasConnectedOnce = false;
 
-  String serverUrl = 'ws://192.168.1.2:8080/ws';
+  String serverUrl = 'ws://192.168.1.138:8080/ws';
   bool serverConnected = false;
   bool connectingToServer = false;
+  String? hardwareId;
   String? ownDeviceId;
   String? ownDeviceSecret;
 
   String targetCode = '';
   DeviceStatus? targetStatus;
   bool checkingStatus = false;
+
+  PhoneLocationResult? foundPhone;
+  String? findPhoneError;
 
   String? activeSessionId;
   bool waitingForAccept = false;
@@ -42,7 +78,7 @@ class AppController extends ChangeNotifier {
   String? lastError;
 
   AppController() {
-    _locationReporter = LocationReporter(_client);
+    _deviceBridge = LocationReporter(_client);
     _msgSub = _client.messages.listen(_onEnvelope);
     _connSub = _client.connectionState.listen((connected) {
       serverConnected = connected;
@@ -59,6 +95,28 @@ class AppController extends ChangeNotifier {
       }
       notifyListeners();
     });
+    _bootstrap();
+  }
+
+  Future<void> _bootstrap() async {
+    hardwareId = await _deviceBridge.getHardwareId();
+    final prefs = await _deviceBridge.loadPrefs();
+    final savedUrl = prefs['server_url'] ?? '';
+    final savedId = prefs['device_id'] ?? '';
+    final savedSecret = prefs['device_secret'] ?? '';
+    final savedTarget = prefs['last_target_code'] ?? '';
+
+    if (savedId.isNotEmpty) ownDeviceId = savedId;
+    if (savedSecret.isNotEmpty) ownDeviceSecret = savedSecret;
+    if (savedTarget.isNotEmpty) targetCode = savedTarget;
+
+    if (savedUrl.isNotEmpty) {
+      serverUrl = savedUrl;
+      notifyListeners();
+      await connectToServer(savedUrl);
+    } else {
+      notifyListeners();
+    }
   }
 
   bool get isInSession => activeSessionId != null;
@@ -66,6 +124,9 @@ class AppController extends ChangeNotifier {
 
   Future<void> connectToServer(String url) async {
     serverUrl = url.trim();
+    if (serverUrl.isEmpty) return;
+    await _deviceBridge.savePref('server_url', serverUrl);
+
     connectingToServer = true;
     lastError = null;
     statusBanner = 'Подключение к серверу...';
@@ -79,8 +140,12 @@ class AppController extends ChangeNotifier {
         Envelope(
           type: MsgType.register,
           payload: {
-            if (ownDeviceId != null) 'device_id': ownDeviceId,
-            if (ownDeviceSecret != null) 'device_secret': ownDeviceSecret,
+            if (ownDeviceId != null && ownDeviceId!.isNotEmpty)
+              'device_id': ownDeviceId,
+            if (ownDeviceSecret != null && ownDeviceSecret!.isNotEmpty)
+              'device_secret': ownDeviceSecret,
+            if (hardwareId != null && hardwareId!.isNotEmpty)
+              'hardware_id': hardwareId,
             'device_name': 'NetNodus Phone',
             'platform': Platform.operatingSystem,
           },
@@ -95,7 +160,6 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  /// Checks whether the target PC (by 9-digit ID) is currently powered ON (online) or OFF (offline).
   void checkTargetStatus(String code) {
     final clean = normalizeDeviceId(code);
     targetCode = clean;
@@ -104,6 +168,7 @@ class AppController extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    _deviceBridge.savePref('last_target_code', clean);
     if (!serverConnected) {
       lastError = 'Сначала подключитесь к серверу NetNodus';
       notifyListeners();
@@ -120,7 +185,6 @@ class AppController extends ChangeNotifier {
     );
   }
 
-  /// Requests remote screen access to the target PC (only allowed when PC is online).
   void requestRemoteAccess() {
     if (!serverConnected) {
       lastError = 'Нет подключения к серверу';
@@ -149,7 +213,6 @@ class AppController extends ChangeNotifier {
     );
   }
 
-  /// Sends a Wake-on-LAN request for the target PC and polls until it comes online.
   void wakeTargetPc() {
     if (!serverConnected || targetCode.length != 9) {
       lastError = 'Введите 9-значный код ПК и подключитесь к серверу';
@@ -157,7 +220,7 @@ class AppController extends ChangeNotifier {
       return;
     }
     lastError = null;
-    statusBanner = 'Запрос MAC-адреса и отправка Wake-on-LAN...';
+    statusBanner = 'Отправка Wake-on-LAN...';
     notifyListeners();
     _client.send(
       Envelope(
@@ -167,7 +230,77 @@ class AppController extends ChangeNotifier {
     );
   }
 
-  /// Disconnects from the current PC so the user can switch to another PC.
+  /// Sends a direct shutdown command to an online PC right from the HomeScreen.
+  void powerOffTargetPc() {
+    if (!serverConnected || targetCode.length != 9) {
+      lastError = 'Нет подключения к серверу';
+      notifyListeners();
+      return;
+    }
+    lastError = null;
+    statusBanner = 'Команда выключения отправлена на ПК';
+    _client.send(
+      Envelope(
+        type: MsgType.powerRequest,
+        payload: {'target_id': targetCode, 'action': 'shutdown'},
+      ),
+    );
+    notifyListeners();
+  }
+
+  /// Requests GPS location & battery % of another phone by its 9-digit ID.
+  void locateOtherPhone(String code) {
+    final clean = normalizeDeviceId(code);
+    if (clean.length != 9) {
+      findPhoneError = 'Введите 9-значный ID телефона';
+      notifyListeners();
+      return;
+    }
+    if (!serverConnected) {
+      findPhoneError = 'Сначала подключитесь к серверу';
+      notifyListeners();
+      return;
+    }
+    findPhoneError = null;
+    _client.send(
+      Envelope(
+        type: MsgType.locationRequest,
+        payload: {'target_id': clean},
+      ),
+    );
+    notifyListeners();
+  }
+
+  /// Sends a 0.1s acoustic alert beep to another phone by its 9-digit ID.
+  void ringOtherPhone(String code) {
+    final clean = normalizeDeviceId(code);
+    if (clean.length != 9) {
+      findPhoneError = 'Введите 9-значный ID телефона';
+      notifyListeners();
+      return;
+    }
+    if (!serverConnected) {
+      findPhoneError = 'Сначала подключитесь к серверу';
+      notifyListeners();
+      return;
+    }
+    findPhoneError = null;
+    statusBanner = 'Звуковой сигнал (0.1 сек) отправлен на телефон';
+    _client.send(
+      Envelope(
+        type: MsgType.ringRequest,
+        payload: {'target_id': clean, 'duration_ms': 100},
+      ),
+    );
+    notifyListeners();
+  }
+
+  Future<void> openMapUrl(double lat, double lng) async {
+    final url =
+        'https://www.openstreetmap.org/?mlat=$lat&mlon=$lng#map=16/$lat/$lng';
+    await _deviceBridge.openUrl(url);
+  }
+
   void disconnectSession() {
     final sid = activeSessionId;
     activeSessionId = null;
@@ -220,7 +353,6 @@ class AppController extends ChangeNotifier {
     _sendInput({'kind': 'text_input', 'text': text});
   }
 
-  /// Sends remote power command ("shutdown" | "restart" | "sleep") inside the active session.
   void sendPowerAction(String action) {
     final sid = activeSessionId;
     if (sid == null || !serverConnected) return;
@@ -260,18 +392,23 @@ class AppController extends ChangeNotifier {
       case MsgType.registered:
         ownDeviceId = p['device_id'] as String?;
         ownDeviceSecret = p['device_secret'] as String?;
+        if (ownDeviceId != null) {
+          _deviceBridge.savePref('device_id', ownDeviceId!);
+        }
+        if (ownDeviceSecret != null) {
+          _deviceBridge.savePref('device_secret', ownDeviceSecret!);
+        }
         statusBanner =
-            'Подключено к серверу • ID: ${formatDeviceId(ownDeviceId ?? '')}';
+            'Подключено • ID телефона: ${formatDeviceId(ownDeviceId ?? '')}';
         lastError = null;
         if (targetCode.length == 9) {
           checkTargetStatus(targetCode);
         }
-        // Automatically report real GPS + real battery % on launch & periodically.
-        _locationReporter.reportCurrentDeviceState();
+        _deviceBridge.reportCurrentDeviceState();
         _locationTimer?.cancel();
         _locationTimer = Timer.periodic(
           const Duration(seconds: 30),
-          (_) => _locationReporter.reportCurrentDeviceState(),
+          (_) => _deviceBridge.reportCurrentDeviceState(),
         );
         notifyListeners();
         break;
@@ -281,10 +418,16 @@ class AppController extends ChangeNotifier {
         targetStatus = DeviceStatus.fromJson(p);
         if (targetStatus!.online) {
           _statusPollTimer?.cancel();
-          statusBanner = '${targetStatus!.deviceName} в сети — можно подключаться';
+          statusBanner = '${targetStatus!.deviceName} включён — экран доступен';
         } else {
-          statusBanner = '${targetStatus!.deviceName} выключен (можно включить по WoL)';
+          statusBanner = '${targetStatus!.deviceName} выключен';
         }
+        notifyListeners();
+        break;
+
+      case MsgType.locationResponse:
+        findPhoneError = null;
+        foundPhone = PhoneLocationResult.fromJson(p);
         notifyListeners();
         break;
 
@@ -323,7 +466,7 @@ class AppController extends ChangeNotifier {
         activeSessionId = null;
         waitingForAccept = false;
         latestFrame = null;
-        statusBanner = 'ПК завершил сессию (${p['reason'] ?? 'disconnect'})';
+        statusBanner = 'ПК завершил сессию';
         if (targetCode.length == 9) {
           checkTargetStatus(targetCode);
         }
@@ -355,13 +498,19 @@ class AppController extends ChangeNotifier {
 
       case MsgType.ringPhone:
         final dur = (p['duration_ms'] as num?)?.toInt() ?? 100;
-        _locationReporter.playBeep(durationMs: dur);
+        _deviceBridge.playBeep(durationMs: dur);
         break;
 
       case MsgType.error:
         checkingStatus = false;
         waitingForAccept = false;
-        lastError = '${p['code'] ?? 'error'}: ${p['message'] ?? ''}';
+        final code = p['code'] as String? ?? 'error';
+        final msg = p['message'] as String? ?? '';
+        if (code == 'no_location') {
+          findPhoneError = 'Этот телефон ещё не передал свои координаты';
+        } else {
+          lastError = '$code: $msg';
+        }
         notifyListeners();
         break;
     }
