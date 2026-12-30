@@ -156,6 +156,8 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		h.onLocationRequest(c, env.Payload)
 	case protocol.TypeWolRequest:
 		h.onWolRequest(c, env.Payload)
+	case protocol.TypeRingRequest:
+		h.onRingRequest(c, env.Payload)
 	default:
 		c.sendError(protocol.ErrInvalidMessage, "unknown message type: "+env.Type)
 	}
@@ -370,4 +372,27 @@ func (h *Hub) onWolRequest(c *client, payload json.RawMessage) {
 		MacAddress: info.MacAddress,
 		Online:     info.Online,
 	})
+}
+
+func (h *Hub) onRingRequest(c *client, payload json.RawMessage) {
+	var req protocol.RingRequest
+	if err := json.Unmarshal(payload, &req); err != nil {
+		c.sendError(protocol.ErrInvalidMessage, "invalid ring_request payload")
+		return
+	}
+	targetID := devices.NormalizeID(req.TargetID)
+	if targetID == "" {
+		c.sendError(protocol.ErrInvalidTarget, "empty target_id")
+		return
+	}
+	dur := req.DurationMs
+	if dur <= 0 || dur > 5000 {
+		dur = 100
+	}
+	if !h.sendTo(targetID, protocol.TypeRingPhone, protocol.RingPhone{
+		FromID:     c.deviceID,
+		DurationMs: dur,
+	}) {
+		c.sendError(protocol.ErrDeviceOffline, "target phone is currently offline")
+	}
 }
