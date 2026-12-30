@@ -45,22 +45,27 @@ func (m *Manager) Register(deviceID, secret, hardwareID, name, platform, mac str
 	}
 
 	// 2. Otherwise authenticate by existing device_id + secret.
+	// If the server store was reset (device_id not found) and hardware_id is provided,
+	// gracefully re-register this PC instead of failing.
 	if cleanID != "" {
 		existing, err := m.store.Get(cleanID)
-		if err != nil {
+		if err == nil {
+			if subtle.ConstantTimeCompare([]byte(existing.Secret), []byte(secret)) != 1 {
+				return nil, ErrInvalidSecret
+			}
+			if existing.HardwareID == "" && cleanHW != "" {
+				existing.HardwareID = cleanHW
+			}
+			applyDeviceMetadata(existing, name, platform, mac, now)
+			if err := m.store.Save(existing); err != nil {
+				return nil, err
+			}
+			return existing, nil
+		}
+		if !errors.Is(err, ErrNotFound) || cleanHW == "" {
 			return nil, err
 		}
-		if subtle.ConstantTimeCompare([]byte(existing.Secret), []byte(secret)) != 1 {
-			return nil, ErrInvalidSecret
-		}
-		if existing.HardwareID == "" && cleanHW != "" {
-			existing.HardwareID = cleanHW
-		}
-		applyDeviceMetadata(existing, name, platform, mac, now)
-		if err := m.store.Save(existing); err != nil {
-			return nil, err
-		}
-		return existing, nil
+		// Fresh server store with known hardware_id: fall through to register cleanly.
 	}
 
 	// 3. Brand new device: allocate a unique 9-digit ID and bind to hardware_id.
