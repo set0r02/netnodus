@@ -34,6 +34,29 @@ jobs:
           name: NetNodus-Android-APK
           path: mobile/build/app/outputs/flutter-apk/app-release.apk
 
+  build-ios-ipa:
+    name: Build NetNodus iPhone IPA (Unsigned for AltStore/Sideloadly)
+    runs-on: macos-latest
+    if: github.ref_name == 'main' || github.ref_name == 'mobile'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Build unsigned iOS app
+        working-directory: mobile
+        run: |
+          flutter pub get
+          flutter build ios --release --no-codesign
+          mkdir -p build/ios/ipa/Payload
+          cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
+          cd build/ios/ipa && zip -r NetNodus-iPhone.ipa Payload
+      - name: Upload NetNodus-iPhone.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetNodus-iPhone-IPA
+          path: mobile/build/ios/ipa/NetNodus-iPhone.ipa
+
   build-server-windows:
     name: Build NetNodus Server (Windows)
     runs-on: windows-latest
