@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,6 +29,7 @@ type Hub struct {
 	mu       sync.RWMutex
 	clients  map[string]*client
 	sessions *SessionRegistry
+	audit    *AuditLog
 
 	devices  *devices.Manager
 	location *location.Tracker
@@ -37,11 +40,35 @@ func NewHub(devs *devices.Manager) *Hub {
 	h := &Hub{
 		clients:  make(map[string]*client),
 		sessions: NewSessionRegistry(),
+		audit:    NewAuditLog(200),
 		devices:  devs,
 	}
 	h.location = location.NewTracker(devs, h)
 	h.wol = wol.NewCoordinator(devs, h)
 	return h
+}
+
+// OnlineDevices returns a snapshot of all currently connected devices with IP and MAC.
+func (h *Hub) OnlineDevices() []OnlineDeviceInfo {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]OnlineDeviceInfo, 0, len(h.clients))
+	for _, c := range h.clients {
+		out = append(out, OnlineDeviceInfo{
+			ID:         c.deviceID,
+			Name:       c.name,
+			Platform:   c.platform,
+			IP:         c.remoteIP,
+			MacAddress: c.macAddress,
+			Connected:  c.connectedAt,
+		})
+	}
+	return out
+}
+
+// ConnectionHistory returns recent PC<->PC and Phone->PC connection records.
+func (h *Hub) ConnectionHistory() []ConnectionRecord {
+	return h.audit.List()
 }
 
 func (h *Hub) IsOnline(deviceID string) bool {
@@ -63,9 +90,22 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		log.Printf("ws upgrade error: %v", err)
 		return
 	}
-	c := newClient(conn)
+	c := newClient(conn, extractClientIP(r))
 	go c.writePump()
 	go c.readPump(h.handleMessage, h.handleDisconnect)
+}
+
+func extractClientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		if parts := strings.Split(xff, ","); len(parts) > 0 {
+			return strings.TrimSpace(parts[0])
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
 }
 
 func (h *Hub) sendTo(deviceID, msgType string, payload any) bool {
@@ -109,6 +149,7 @@ func (h *Hub) handleDisconnect(c *client) {
 	log.Printf("device offline: %s (%s)", c.deviceID, c.name)
 
 	for _, sess := range h.sessions.CloseAllFor(c.deviceID) {
+		h.audit.UpdateStatus(sess.ID, "ended")
 		if peerID := sess.PeerOf(c.deviceID); peerID != "" {
 			h.sendTo(peerID, protocol.TypeDisconnect, protocol.Disconnect{
 				SessionID: sess.ID,
@@ -158,6 +199,8 @@ func (h *Hub) handleMessage(c *client, raw []byte) {
 		h.onWolRequest(c, env.Payload)
 	case protocol.TypeRingRequest:
 		h.onRingRequest(c, env.Payload)
+	case protocol.TypePowerRequest:
+		h.onPowerRequest(c, env.Payload)
 	default:
 		c.sendError(protocol.ErrInvalidMessage, "unknown message type: "+env.Type)
 	}
@@ -191,10 +234,11 @@ func (h *Hub) onRegister(c *client, payload json.RawMessage) {
 	c.deviceID = dev.ID
 	c.name = dev.Name
 	c.platform = dev.Platform
+	c.macAddress = dev.MacAddress
 	h.clients[dev.ID] = c
 	h.mu.Unlock()
 
-	log.Printf("device online: %s (%s / %s)", dev.ID, dev.Name, dev.Platform)
+	log.Printf("device online: %s (%s / %s | IP=%s | MAC=%s)", dev.ID, dev.Name, dev.Platform, c.remoteIP, dev.MacAddress)
 	c.sendMsg(protocol.TypeRegistered, protocol.RegisteredResponse{
 		DeviceID:     dev.ID,
 		DeviceSecret: dev.Secret,
@@ -245,6 +289,37 @@ func (h *Hub) onConnectRequest(c *client, payload json.RawMessage) {
 	}
 
 	sess := h.sessions.Create(c.deviceID, targetID)
+
+	h.mu.RLock()
+	targetClient := h.clients[targetID]
+	h.mu.RUnlock()
+
+	if targetClient != nil {
+		now := time.Now().UTC()
+		h.audit.Add(ConnectionRecord{
+			SessionID:    sess.ID,
+			FromID:       c.deviceID,
+			FromName:     c.name,
+			FromPlatform: c.platform,
+			FromIP:       c.remoteIP,
+			FromMAC:      c.macAddress,
+			ToID:         targetClient.deviceID,
+			ToName:       targetClient.name,
+			ToPlatform:   targetClient.platform,
+			ToIP:         targetClient.remoteIP,
+			ToMAC:        targetClient.macAddress,
+			Status:       "pending",
+			StartedAt:    now,
+			UpdatedAt:    now,
+		})
+		log.Printf(
+			"CONNECT REQUEST: %s (%s/%s, IP=%s, MAC=%s) -> %s (%s/%s, IP=%s, MAC=%s) [session=%s]",
+			c.deviceID, c.name, c.platform, c.remoteIP, c.macAddress,
+			targetClient.deviceID, targetClient.name, targetClient.platform, targetClient.remoteIP, targetClient.macAddress,
+			sess.ID,
+		)
+	}
+
 	h.sendTo(targetID, protocol.TypeIncomingConnection, protocol.IncomingConnection{
 		SessionID:    sess.ID,
 		FromID:       c.deviceID,
@@ -269,6 +344,13 @@ func (h *Hub) onConnectResponse(c *client, payload json.RawMessage) {
 			c.sendError(protocol.ErrUnauthorized, err.Error())
 		}
 		return
+	}
+	if resp.Accepted {
+		h.audit.UpdateStatus(resp.SessionID, "active")
+		log.Printf("SESSION ACTIVE: %s (accepted by %s)", resp.SessionID, c.deviceID)
+	} else {
+		h.audit.UpdateStatus(resp.SessionID, "rejected")
+		log.Printf("SESSION REJECTED: %s (by %s)", resp.SessionID, c.deviceID)
 	}
 	h.sendTo(sess.CallerID, protocol.TypeConnectResponse, resp)
 }
@@ -313,6 +395,7 @@ func (h *Hub) onDisconnect(c *client, payload json.RawMessage) {
 		}
 		return
 	}
+	h.audit.UpdateStatus(disc.SessionID, "ended")
 	h.sendTo(peerID, protocol.TypeDisconnect, disc)
 }
 
@@ -395,4 +478,32 @@ func (h *Hub) onRingRequest(c *client, payload json.RawMessage) {
 	}) {
 		c.sendError(protocol.ErrDeviceOffline, "target phone is currently offline")
 	}
+}
+
+func (h *Hub) onPowerRequest(c *client, payload json.RawMessage) {
+	// Security rule: only mobile phones (android/ios) may remotely power off a PC.
+	plat := strings.ToLower(c.platform)
+	if plat != "android" && plat != "ios" {
+		c.sendError(protocol.ErrUnauthorized, "power control is only allowed from mobile devices")
+		return
+	}
+	var req protocol.PowerRequest
+	if err := json.Unmarshal(payload, &req); err != nil {
+		c.sendError(protocol.ErrInvalidMessage, "invalid power_request payload")
+		return
+	}
+	targetID := devices.NormalizeID(req.TargetID)
+	if targetID == "" {
+		c.sendError(protocol.ErrInvalidTarget, "empty target_id")
+		return
+	}
+	if !h.sendTo(targetID, protocol.TypePowerCommand, protocol.PowerCommandMsg{
+		FromID:       c.deviceID,
+		FromPlatform: c.platform,
+		Action:       req.Action,
+	}) {
+		c.sendError(protocol.ErrDeviceOffline, "target PC is already offline")
+		return
+	}
+	log.Printf("POWER COMMAND (%s): from %s (%s, IP=%s) -> target %s", req.Action, c.deviceID, c.platform, c.remoteIP, targetID)
 }

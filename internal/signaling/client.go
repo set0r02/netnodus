@@ -19,19 +19,24 @@ const (
 )
 
 type client struct {
-	conn     *websocket.Conn
-	send     chan []byte
-	deviceID string
-	name     string
-	platform string
-	closeMu  sync.Mutex
-	closed   bool
+	conn        *websocket.Conn
+	send        chan []byte
+	deviceID    string
+	name        string
+	platform    string
+	macAddress  string
+	remoteIP    string
+	connectedAt time.Time
+	closeMu     sync.Mutex
+	closed      bool
 }
 
-func newClient(conn *websocket.Conn) *client {
+func newClient(conn *websocket.Conn, remoteIP string) *client {
 	return &client{
-		conn: conn,
-		send: make(chan []byte, sendBufferSize),
+		conn:        conn,
+		send:        make(chan []byte, sendBufferSize),
+		remoteIP:    remoteIP,
+		connectedAt: time.Now().UTC(),
 	}
 }
 
