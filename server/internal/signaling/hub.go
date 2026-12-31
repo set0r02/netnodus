@@ -405,7 +405,19 @@ func (h *Hub) onLocationUpdate(c *client, payload json.RawMessage) {
 		c.sendError(protocol.ErrInvalidMessage, "invalid location_update payload")
 		return
 	}
-	if err := h.location.Update(c.deviceID, upd.Lat, upd.Lng, upd.Accuracy, upd.Battery); err != nil {
+	lng := upd.Lng
+	if lng == 0 && upd.Lon != 0 {
+		lng = upd.Lon
+	}
+	acc := upd.Accuracy
+	if acc == 0 && upd.AccuracyM != 0 {
+		acc = upd.AccuracyM
+	}
+	bat := upd.Battery
+	if bat == 0 && upd.BatteryPct != 0 {
+		bat = upd.BatteryPct
+	}
+	if err := h.location.Update(c.deviceID, upd.Lat, lng, acc, bat); err != nil {
 		c.sendError(protocol.ErrInvalidMessage, err.Error())
 	}
 }

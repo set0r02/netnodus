@@ -116,10 +116,13 @@ type Disconnect struct {
 }
 
 type LocationUpdate struct {
-	Lat      float64 `json:"lat"`
-	Lng      float64 `json:"lng"`
-	Accuracy float64 `json:"accuracy,omitempty"`
-	Battery  int     `json:"battery,omitempty"`
+	Lat        float64 `json:"lat"`
+	Lng        float64 `json:"lng"`
+	Lon        float64 `json:"lon,omitempty"`
+	Accuracy   float64 `json:"accuracy,omitempty"`
+	AccuracyM  float64 `json:"accuracy_m,omitempty"`
+	Battery    int     `json:"battery,omitempty"`
+	BatteryPct int     `json:"battery_pct,omitempty"`
 }
 
 type LocationRequest struct {
