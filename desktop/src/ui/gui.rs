@@ -23,6 +23,7 @@ use crate::network::protocol::{
 use crate::network::signaling::SignalingClient;
 use crate::power::{self, PowerAction, PowerCommand};
 use crate::session::{ActiveSession, FramePacket, Role};
+use crate::updater::{self, UpdateCheckResult};
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../../assets/app_icon.png");
 
@@ -79,6 +80,7 @@ enum BackendEvent {
     LocationError(String),
     Notice(String),
     Error(String),
+    UpdateAvailable(UpdateCheckResult),
 }
 
 pub fn run(config: AppConfig) -> Result<(), AppError> {
@@ -222,6 +224,8 @@ struct NetNodusGui {
 
     notice: String,
     last_error: String,
+    available_update: Option<UpdateCheckResult>,
+    updating_now: bool,
 }
 
 impl NetNodusGui {
@@ -245,8 +249,18 @@ impl NetNodusGui {
         let max_stream_width = config.max_stream_width;
         let jpeg_quality = config.jpeg_quality;
 
-        spawn_backend_thread(config, cmd_rx, evt_tx, ctx);
+        spawn_backend_thread(config, cmd_rx, evt_tx.clone(), ctx.clone());
         let _ = cmd_tx.send(UiCommand::ConnectServer(server_url.clone()));
+
+        let check_url = server_url.clone();
+        let check_tx = evt_tx;
+        let check_ctx = ctx;
+        thread::spawn(move || {
+            if let Some(res) = updater::check_for_desktop_update(&check_url, env!("CARGO_PKG_VERSION")) {
+                let _ = check_tx.send(BackendEvent::UpdateAvailable(res));
+                check_ctx.request_repaint();
+            }
+        });
 
         Self {
             cmd_tx,
@@ -275,6 +289,8 @@ impl NetNodusGui {
             frames_count: 0,
             notice: "Подключение к серверу...".into(),
             last_error: String::new(),
+            available_update: None,
+            updating_now: false,
         }
     }
 
@@ -364,6 +380,9 @@ impl NetNodusGui {
                 BackendEvent::Error(err) => {
                     self.last_error = err;
                 }
+                BackendEvent::UpdateAvailable(upd) => {
+                    self.available_update = Some(upd);
+                }
             }
         }
     }
@@ -452,6 +471,43 @@ impl eframe::App for NetNodusGui {
                     });
                 });
             });
+
+        // 1-Click Self-Update Bar
+        if let Some(upd) = self.available_update.clone() {
+            egui::TopBottomPanel::top("update_bar")
+                .exact_height(46.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(ACCENT_SOFT)
+                        .stroke(Stroke::new(1.0_f32, ACCENT))
+                        .inner_margin(egui::Margin::symmetric(24, 0)),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        let label = if self.updating_now {
+                            format!("Загрузка и установка обновления v{}...", upd.version)
+                        } else if upd.notes.is_empty() {
+                            format!("Доступно обновление NetNodus v{}", upd.version)
+                        } else {
+                            format!("Доступно обновление v{} — {}", upd.version, upd.notes)
+                        };
+                        ui.label(RichText::new(label).color(TEXT_PRIMARY).size(13.5).strong());
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let btn_label = if self.updating_now { "Обновление..." } else { "Обновить" };
+                            if pill_button(ui, btn_label, ACCENT, Color32::from_rgb(9, 19, 15), 120.0, 30.0)
+                                .clicked()
+                                && !self.updating_now
+                            {
+                                self.updating_now = true;
+                                let dl = upd.download_url.clone();
+                                thread::spawn(move || {
+                                    let _ = updater::download_and_restart(&dl);
+                                });
+                            }
+                        });
+                    });
+                });
+        }
 
         // Settings Modal
         if self.show_settings {

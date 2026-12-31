@@ -20,7 +20,7 @@ pub struct AppConfig {
 impl AppConfig {
     pub fn load() -> Self {
         let server_ws_url = env::var("NETNODUS_SERVER_URL")
-            .unwrap_or_else(|_| "ws://127.0.0.1:8080/ws".to_string());
+            .unwrap_or_else(|_| "wss://netnodus.duckdns.org/ws".to_string());
         let identity_file = env::var("NETNODUS_IDENTITY_FILE")
             .map(PathBuf::from)
             .unwrap_or_else(|_| default_identity_path());

@@ -17,6 +17,7 @@ import (
 	"netnodus/server/internal/devices"
 	"netnodus/server/internal/health"
 	"netnodus/server/internal/signaling"
+	"netnodus/server/internal/updates"
 )
 
 func main() {
@@ -30,6 +31,7 @@ func main() {
 	}
 	deviceManager := devices.NewManager(deviceStore)
 	hub := signaling.NewHub(deviceManager)
+	upd := updates.NewManager("data/updates", cfg.AdminUser, cfg.AdminPass)
 
 	dashInfo := dashboard.ServerInfo{
 		StartedAt:  startedAt,
@@ -39,7 +41,13 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", dashboard.UIHandler())
+	mux.HandleFunc("/admin", upd.RequireAdmin(upd.AdminUI))
 	mux.HandleFunc("/api/dashboard", dashboard.APIHandler(dashInfo, hub, deviceManager))
+	mux.HandleFunc("/api/version", upd.HandleVersion)
+	mux.HandleFunc("/updates/NetNodus.apk", upd.HandleDownloadAPK)
+	mux.HandleFunc("/updates/NetNodus-Desktop.exe", upd.HandleDownloadDesktop)
+	mux.HandleFunc("/api/admin/upload-release", upd.RequireAdmin(upd.HandleUploadRelease))
+	mux.HandleFunc("/api/admin/redirect-server", upd.RequireAdmin(upd.HandleSetRedirect))
 	mux.HandleFunc("/health", health.Handler(hub, deviceManager))
 	mux.HandleFunc("/ws", hub.ServeWS)
 

@@ -2,7 +2,9 @@ package devices
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -68,10 +70,21 @@ func (m *Manager) Register(deviceID, secret, hardwareID, name, platform, mac str
 		// Fresh server store with known hardware_id: fall through to register cleanly.
 	}
 
-	// 3. Brand new device: allocate a unique 9-digit ID and bind to hardware_id.
-	newID, err := m.generateUniqueID()
-	if err != nil {
-		return nil, err
+	// 3. Brand new device: derive deterministic 9-digit ID from hardware_id when available
+	// so NetNodus and FindNodus always assign the exact same ID to the same device.
+	var newID string
+	var err error
+	if cleanHW != "" {
+		cand := DeriveIDFromHardware(cleanHW)
+		if !m.store.Exists(cand) {
+			newID = cand
+		}
+	}
+	if newID == "" {
+		newID, err = m.generateUniqueID()
+		if err != nil {
+			return nil, err
+		}
 	}
 	newSecret, err := randomHex(32)
 	if err != nil {
@@ -130,6 +143,14 @@ func (m *Manager) MarkSeen(id string) {
 
 func (m *Manager) Count() int {
 	return m.store.Count()
+}
+
+// DeriveIDFromHardware computes a deterministic 9-digit ID from hardware_id
+// shared across NetNodus and FindNodus servers.
+func DeriveIDFromHardware(hardwareID string) string {
+	sum := sha256.Sum256([]byte("nodus-id-v1:" + strings.TrimSpace(hardwareID)))
+	val := binary.BigEndian.Uint64(sum[:8])
+	return fmt.Sprintf("%09d", (val%900_000_000)+100_000_000)
 }
 
 func (m *Manager) generateUniqueID() (string, error) {

@@ -53,12 +53,19 @@ class AppController extends ChangeNotifier {
   Timer? _locationTimer;
   bool _hasConnectedOnce = false;
 
-  String serverUrl = 'ws://192.168.1.138:8080/ws';
+  String serverUrl = 'wss://netnodus.duckdns.org/ws';
   bool serverConnected = false;
   bool connectingToServer = false;
   String? hardwareId;
   String? ownDeviceId;
   String? ownDeviceSecret;
+
+  String appVersion = '0.2.0';
+  String? availableUpdateVersion;
+  String? availableUpdateNotes;
+  String? _availableUpdateUrl;
+  bool updatingNow = false;
+  int updateProgressPct = 0;
 
   String targetCode = '';
   DeviceStatus? targetStatus;
@@ -99,6 +106,11 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> _bootstrap() async {
+    _deviceBridge.setUpdateProgressListener((pct) {
+      updateProgressPct = pct;
+      notifyListeners();
+    });
+    appVersion = await _deviceBridge.getAppVersion();
     hardwareId = await _deviceBridge.getHardwareId();
     final prefs = await _deviceBridge.loadPrefs();
     final savedUrl = prefs['server_url'] ?? '';
@@ -112,11 +124,96 @@ class AppController extends ChangeNotifier {
 
     if (savedUrl.isNotEmpty) {
       serverUrl = savedUrl;
-      notifyListeners();
-      await connectToServer(savedUrl);
-    } else {
-      notifyListeners();
     }
+    notifyListeners();
+    await connectToServer(serverUrl);
+  }
+
+  String _serverHttpBase() {
+    var base = serverUrl.trim();
+    if (base.startsWith('wss://')) {
+      base = 'https://${base.substring(6)}';
+    } else if (base.startsWith('ws://')) {
+      base = 'http://${base.substring(5)}';
+    }
+    if (base.endsWith('/ws')) {
+      base = base.substring(0, base.length - 3);
+    }
+    return base.replaceAll(RegExp(r'/+$'), '');
+  }
+
+  bool _isNewerVersion(String remote, String current) {
+    List<int> parse(String v) => v
+        .trim()
+        .replaceFirst(RegExp(r'^[vV]'), '')
+        .split('+')
+        .first
+        .split('.')
+        .map((e) => int.tryParse(e) ?? 0)
+        .toList();
+    final r = parse(remote);
+    final c = parse(current);
+    final len = r.length > c.length ? r.length : c.length;
+    for (var i = 0; i < len; i++) {
+      final rv = i < r.length ? r[i] : 0;
+      final cv = i < c.length ? c[i] : 0;
+      if (rv > cv) return true;
+      if (rv < cv) return false;
+    }
+    return false;
+  }
+
+  Future<void> checkForUpdate() async {
+    final base = _serverHttpBase();
+    if (base.isEmpty) return;
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 6);
+    try {
+      final req = await client.getUrl(Uri.parse('$base/api/version'));
+      final res = await req.close().timeout(const Duration(seconds: 8));
+      if (res.statusCode != 200) return;
+      final body = await res.transform(utf8.decoder).join();
+      final data = jsonDecode(body);
+      if (data is! Map<String, dynamic>) return;
+
+      final redirectRaw = (data['redirect_server_url'] as String? ?? '').trim();
+      if (redirectRaw.isNotEmpty && redirectRaw != serverUrl) {
+        await connectToServer(redirectRaw);
+        return;
+      }
+
+      final android = data['android'] as Map<String, dynamic>?;
+      if (android != null && android['has_file'] == true) {
+        final remoteVer = (android['version'] as String? ?? '').trim();
+        final path = (android['download_path'] as String? ?? '/updates/NetNodus.apk').trim();
+        final notes = (android['notes'] as String? ?? '').trim();
+        if (remoteVer.isNotEmpty && _isNewerVersion(remoteVer, appVersion)) {
+          availableUpdateVersion = remoteVer;
+          availableUpdateNotes = notes.isNotEmpty ? notes : null;
+          _availableUpdateUrl = '$base$path';
+          notifyListeners();
+        }
+      }
+    } catch (_) {
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  Future<void> installAvailableUpdate() async {
+    final url = _availableUpdateUrl;
+    if (url == null || url.isEmpty || updatingNow) return;
+    updatingNow = true;
+    updateProgressPct = 0;
+    lastError = null;
+    notifyListeners();
+    final ok = Platform.isAndroid
+        ? await _deviceBridge.downloadAndInstallApk(url)
+        : false;
+    updatingNow = false;
+    if (!ok) {
+      lastError = 'Не удалось загрузить обновление NetNodus';
+    }
+    notifyListeners();
   }
 
   bool get isInSession => activeSessionId != null;
@@ -404,6 +501,7 @@ class AppController extends ChangeNotifier {
         if (targetCode.length == 9) {
           checkTargetStatus(targetCode);
         }
+        unawaited(checkForUpdate());
         _deviceBridge.reportCurrentDeviceState();
         _locationTimer?.cancel();
         _locationTimer = Timer.periodic(
@@ -470,6 +568,7 @@ class AppController extends ChangeNotifier {
         if (targetCode.length == 9) {
           checkTargetStatus(targetCode);
         }
+        unawaited(checkForUpdate());
         notifyListeners();
         break;
 

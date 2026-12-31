@@ -74,4 +74,30 @@ class LocationReporter {
       await _channel.invokeMethod<bool>('playBeep', {'duration_ms': durationMs});
     } catch (_) {}
   }
+
+  Future<String> getAppVersion() async {
+    try {
+      final ver = await _channel.invokeMethod<String>('getAppVersion');
+      if (ver != null && ver.trim().isNotEmpty) return ver.trim();
+    } catch (_) {}
+    return '0.2.0';
+  }
+
+  Future<bool> downloadAndInstallApk(String url) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('downloadAndInstallApk', {'url': url});
+      return ok == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void setUpdateProgressListener(void Function(int pct)? onProgress) {
+    _channel.setMethodCallHandler((call) async {
+      if (call.method == 'onUpdateProgress' && call.arguments is num) {
+        onProgress?.call((call.arguments as num).toInt().clamp(0, 100));
+      }
+      return null;
+    });
+  }
 }

@@ -195,6 +195,62 @@ class _HomeScreenState extends State<HomeScreen> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        if (_ctrl.availableUpdateVersion != null) ...[
+          Card(
+            color: NeonTheme.bgCard,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: const BorderSide(color: NeonTheme.neonGreen),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.system_update_rounded, color: NeonTheme.neonGreen),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _ctrl.updatingNow
+                                  ? 'Загрузка обновления ${_ctrl.updateProgressPct}%...'
+                                  : 'Доступно обновление v${_ctrl.availableUpdateVersion}',
+                              style: const TextStyle(fontWeight: FontWeight.w700),
+                            ),
+                            if (!_ctrl.updatingNow && _ctrl.availableUpdateNotes != null)
+                              Text(
+                                _ctrl.availableUpdateNotes!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(fontSize: 12, color: Colors.white70),
+                              ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      ElevatedButton(
+                        onPressed: _ctrl.updatingNow ? null : _ctrl.installAvailableUpdate,
+                        child: Text(_ctrl.updatingNow ? '${_ctrl.updateProgressPct}%' : 'Обновить'),
+                      ),
+                    ],
+                  ),
+                  if (_ctrl.updatingNow) ...[
+                    const SizedBox(height: 10),
+                    LinearProgressIndicator(
+                      value: _ctrl.updateProgressPct > 0 ? _ctrl.updateProgressPct / 100.0 : null,
+                      color: NeonTheme.neonGreen,
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
         // Server + Permanent Phone ID Card
         Card(
           child: Padding(

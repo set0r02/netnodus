@@ -10,26 +10,35 @@ import android.media.AudioManager
 import android.media.ToneGenerator
 import android.net.Uri
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.security.MessageDigest
 
 class MainActivity : FlutterActivity() {
     private val channelName = "netnodus/device"
     private val locationPermCode = 4001
     private val prefsName = "netnodus_prefs"
+    private var methodChannel: MethodChannel? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
-            .setMethodCallHandler { call, result ->
+        val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+        methodChannel = ch
+        ch.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "getHardwareId" -> {
                         val androidId = Settings.Secure.getString(
@@ -37,9 +46,25 @@ class MainActivity : FlutterActivity() {
                             Settings.Secure.ANDROID_ID
                         ) ?: "unknown-android"
                         val digest = MessageDigest.getInstance("SHA-256")
-                            .digest("netnodus-android-v1:$androidId".toByteArray())
+                            .digest("nodus-device-android:$androidId".toByteArray())
                         val hex = digest.joinToString("") { "%02x".format(it) }
                         result.success(hex)
+                    }
+                    "getAppVersion" -> {
+                        val ver = try {
+                            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.0"
+                        } catch (_: Exception) {
+                            "0.2.0"
+                        }
+                        result.success(ver)
+                    }
+                    "downloadAndInstallApk" -> {
+                        val url = call.argument<String>("url")
+                        if (url.isNullOrBlank()) {
+                            result.success(false)
+                        } else {
+                            downloadAndInstallApk(url, result)
+                        }
                     }
                     "getPrefs" -> {
                         val prefs = getSharedPreferences(prefsName, Context.MODE_PRIVATE)
@@ -152,5 +177,71 @@ class MainActivity : FlutterActivity() {
             }
         }
         return best
+    }
+
+    private fun downloadAndInstallApk(apkUrl: String, result: MethodChannel.Result) {
+        Thread {
+            try {
+                val updatesDir = File(cacheDir, "updates")
+                if (!updatesDir.exists()) updatesDir.mkdirs()
+                val outFile = File(updatesDir, "NetNodus-update.apk")
+
+                val conn = (URL(apkUrl).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 60_000
+                    instanceFollowRedirects = true
+                }
+                if (conn.responseCode !in 200..299) {
+                    conn.disconnect()
+                    mainHandler.post { result.success(false) }
+                    return@Thread
+                }
+                val totalBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    conn.contentLengthLong
+                } else {
+                    conn.contentLength.toLong()
+                }
+                var downloaded = 0L
+                var lastPct = -1
+                mainHandler.post { methodChannel?.invokeMethod("onUpdateProgress", 0) }
+                conn.inputStream.use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            output.write(buf, 0, read)
+                            downloaded += read
+                            if (totalBytes > 0) {
+                                val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                if (pct != lastPct && (pct == 100 || pct - lastPct >= 2)) {
+                                    lastPct = pct
+                                    mainHandler.post { methodChannel?.invokeMethod("onUpdateProgress", pct) }
+                                }
+                            }
+                        }
+                    }
+                }
+                conn.disconnect()
+                mainHandler.post { methodChannel?.invokeMethod("onUpdateProgress", 100) }
+
+                mainHandler.post {
+                    try {
+                        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", outFile)
+                        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, "application/vnd.android.package-archive")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(installIntent)
+                        result.success(true)
+                    } catch (_: Exception) {
+                        result.success(false)
+                    }
+                }
+            } catch (_: Exception) {
+                mainHandler.post { result.success(false) }
+            }
+        }.start()
     }
 }

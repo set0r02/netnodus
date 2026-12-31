@@ -8,4 +8,5 @@ pub mod network;
 pub mod power;
 pub mod session;
 pub mod ui;
+pub mod updater;
 pub mod wol;
