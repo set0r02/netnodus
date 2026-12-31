@@ -20,3 +20,15 @@ desktop/target/
 mobile/build/
 mobile/.dart_tool/
 mobile/.packages
+
+.vps_servers.json
+
+# Local runtime device databases, VPS scripts & binaries (never push to GitHub)
+data/
+*devices*.json
+Connect-VPS.bat
+Connect-VPS.ps1
+Start-FindNodus-Tunnel.bat
+*-linux
+*.key
+id_ed25519*
