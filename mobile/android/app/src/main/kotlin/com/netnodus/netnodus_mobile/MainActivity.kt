@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.location.Location
 import android.location.LocationManager
 import android.media.AudioManager
@@ -11,6 +13,7 @@ import android.media.ToneGenerator
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -32,6 +35,32 @@ class MainActivity : FlutterActivity() {
     private val prefsName = "netnodus_prefs"
     private var methodChannel: MethodChannel? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4002)
+            }
+        }
+        NetNodusBackgroundService.setUiActive(true)
+        val intent = Intent(this, NetNodusBackgroundService::class.java).apply {
+            action = NetNodusBackgroundService.ACTION_UI_ATTACHED
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
+        } catch (_: Exception) {}
+    }
+
+    override fun onResume() {
+        super.onResume()
+        NetNodusBackgroundService.setUiActive(true)
+    }
+
+    override fun onDestroy() {
+        NetNodusBackgroundService.setUiActive(false)
+        super.onDestroy()
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -130,17 +159,24 @@ class MainActivity : FlutterActivity() {
                         }
                     }
                     "playBeep" -> {
-                        val durationMs = (call.argument<Int>("duration_ms") ?: 100).coerceIn(50, 2000)
+                        val durationMs = (call.argument<Int>("duration_ms") ?: 500).coerceIn(50, 3000)
                         try {
                             val tg = ToneGenerator(AudioManager.STREAM_ALARM, 100)
                             tg.startTone(ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, durationMs)
-                            Handler(Looper.getMainLooper()).postDelayed({
-                                tg.release()
+                            mainHandler.postDelayed({
+                                try {
+                                    tg.stopTone()
+                                    tg.release()
+                                } catch (_: Exception) {}
                             }, (durationMs + 150).toLong())
                             result.success(true)
                         } catch (e: Exception) {
                             result.success(false)
                         }
+                    }
+                    "flashTorch" -> {
+                        val durationMs = (call.argument<Int>("duration_ms") ?: 500).coerceIn(100, 3000)
+                        result.success(flashCameraTorch(durationMs))
                     }
                     "openUrl" -> {
                         val url = call.argument<String>("url")
@@ -177,6 +213,24 @@ class MainActivity : FlutterActivity() {
             }
         }
         return best
+    }
+
+    private fun flashCameraTorch(durationMs: Int): Boolean {
+        return try {
+            val cm = getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return false
+            val camId = cm.cameraIdList.firstOrNull { id ->
+                val chars = cm.getCameraCharacteristics(id)
+                chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true &&
+                    chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+            } ?: return false
+            cm.setTorchMode(camId, true)
+            mainHandler.postDelayed({
+                try { cm.setTorchMode(camId, false) } catch (_: Exception) {}
+            }, durationMs.toLong())
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun downloadAndInstallApk(apkUrl: String, result: MethodChannel.Result) {

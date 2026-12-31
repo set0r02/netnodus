@@ -24,6 +24,8 @@ const (
 	TypeWolInfo             = "wol_info"
 	TypeRingRequest         = "ring_request"
 	TypeRingPhone           = "ring_phone"
+	TypeFlashRequest        = "flash_request"
+	TypeFlashPhone          = "flash_phone"
 	TypePowerRequest        = "power_request"
 	TypePowerCommand        = "power_command"
 	TypeError               = "error"
@@ -155,6 +157,16 @@ type RingRequest struct {
 }
 
 type RingPhone struct {
+	FromID     string `json:"from_id"`
+	DurationMs int    `json:"duration_ms"`
+}
+
+type FlashRequest struct {
+	TargetID   string `json:"target_id"`
+	DurationMs int    `json:"duration_ms,omitempty"`
+}
+
+type FlashPhone struct {
 	FromID     string `json:"from_id"`
 	DurationMs int    `json:"duration_ms"`
 }

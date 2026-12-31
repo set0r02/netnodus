@@ -516,18 +516,16 @@ class _HomeScreenState extends State<HomeScreen> {
                   onSubmitted: _ctrl.locateOtherPhone,
                 ),
                 const SizedBox(height: 14),
+                ElevatedButton.icon(
+                  onPressed: _ctrl.serverConnected
+                      ? () => _ctrl.locateOtherPhone(_otherPhoneCtrl.text)
+                      : null,
+                  icon: const Icon(Icons.my_location_rounded),
+                  label: const Text('Найти'),
+                ),
+                const SizedBox(height: 10),
                 Row(
                   children: [
-                    Expanded(
-                      child: ElevatedButton.icon(
-                        onPressed: _ctrl.serverConnected
-                            ? () => _ctrl.locateOtherPhone(_otherPhoneCtrl.text)
-                            : null,
-                        icon: const Icon(Icons.my_location_rounded),
-                        label: const Text('Найти'),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
                     Expanded(
                       child: OutlinedButton.icon(
                         style: OutlinedButton.styleFrom(
@@ -544,7 +542,27 @@ class _HomeScreenState extends State<HomeScreen> {
                             ? () => _ctrl.ringOtherPhone(_otherPhoneCtrl.text)
                             : null,
                         icon: const Icon(Icons.volume_up_rounded),
-                        label: const Text('Сигнал'),
+                        label: const Text('Сигнал 0.5с'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: NeonTheme.warning,
+                          side: BorderSide(
+                            color: NeonTheme.warning.withValues(alpha: 0.55),
+                          ),
+                          padding: const EdgeInsets.symmetric(vertical: 14),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        onPressed: _ctrl.serverConnected
+                            ? () => _ctrl.flashOtherPhone(_otherPhoneCtrl.text)
+                            : null,
+                        icon: const Icon(Icons.flashlight_on_rounded),
+                        label: const Text('Вспышка 0.5с'),
                       ),
                     ),
                   ],

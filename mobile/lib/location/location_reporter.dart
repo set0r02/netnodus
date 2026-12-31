@@ -68,10 +68,17 @@ class LocationReporter {
     } catch (_) {}
   }
 
-  /// Plays a crisp short acoustic beep (default 100ms / 0.1s) on the phone.
-  Future<void> playBeep({int durationMs = 100}) async {
+  /// Plays a crisp short acoustic beep (default 500ms / 0.5s) on the phone.
+  Future<void> playBeep({int durationMs = 500}) async {
     try {
       await _channel.invokeMethod<bool>('playBeep', {'duration_ms': durationMs});
+    } catch (_) {}
+  }
+
+  /// Flashes the rear camera torch (default 500ms / 0.5s) on the phone.
+  Future<void> flashTorch({int durationMs = 500}) async {
+    try {
+      await _channel.invokeMethod<bool>('flashTorch', {'duration_ms': durationMs});
     } catch (_) {}
   }
 

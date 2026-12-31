@@ -60,7 +60,7 @@ class AppController extends ChangeNotifier {
   String? ownDeviceId;
   String? ownDeviceSecret;
 
-  String appVersion = '0.2.1';
+  String appVersion = '0.2.2';
   String? availableUpdateVersion;
   String? availableUpdateNotes;
   String? _availableUpdateUrl;
@@ -374,7 +374,7 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Sends a 0.1s acoustic alert beep to another phone by its 9-digit ID.
+  /// Sends a 0.5s acoustic alert beep to another phone by its 9-digit ID.
   void ringOtherPhone(String code) {
     final clean = normalizeDeviceId(code);
     if (clean.length != 9) {
@@ -388,11 +388,35 @@ class AppController extends ChangeNotifier {
       return;
     }
     findPhoneError = null;
-    statusBanner = 'Звуковой сигнал (0.1 сек) отправлен на телефон';
+    statusBanner = 'Звуковой сигнал (0.5 сек) отправлен на телефон';
     _client.send(
       Envelope(
         type: MsgType.ringRequest,
-        payload: {'target_id': clean, 'duration_ms': 100},
+        payload: {'target_id': clean, 'duration_ms': 500},
+      ),
+    );
+    notifyListeners();
+  }
+
+  /// Sends a 0.5s camera flashlight pulse to another phone by its 9-digit ID.
+  void flashOtherPhone(String code) {
+    final clean = normalizeDeviceId(code);
+    if (clean.length != 9) {
+      findPhoneError = 'Введите 9-значный ID телефона';
+      notifyListeners();
+      return;
+    }
+    if (!serverConnected) {
+      findPhoneError = 'Сначала подключитесь к серверу';
+      notifyListeners();
+      return;
+    }
+    findPhoneError = null;
+    statusBanner = 'Вспышка (0.5 сек) отправлена на телефон';
+    _client.send(
+      Envelope(
+        type: MsgType.flashRequest,
+        payload: {'target_id': clean, 'duration_ms': 500},
       ),
     );
     notifyListeners();
@@ -602,8 +626,13 @@ class AppController extends ChangeNotifier {
         break;
 
       case MsgType.ringPhone:
-        final dur = (p['duration_ms'] as num?)?.toInt() ?? 100;
+        final dur = (p['duration_ms'] as num?)?.toInt() ?? 500;
         _deviceBridge.playBeep(durationMs: dur);
+        break;
+
+      case MsgType.flashPhone:
+        final dur = (p['duration_ms'] as num?)?.toInt() ?? 500;
+        _deviceBridge.flashTorch(durationMs: dur);
         break;
 
       case MsgType.error:
