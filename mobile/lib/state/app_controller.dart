@@ -60,7 +60,7 @@ class AppController extends ChangeNotifier {
   String? ownDeviceId;
   String? ownDeviceSecret;
 
-  String appVersion = '0.2.0';
+  String appVersion = '0.2.1';
   String? availableUpdateVersion;
   String? availableUpdateNotes;
   String? _availableUpdateUrl;
@@ -122,8 +122,14 @@ class AppController extends ChangeNotifier {
     if (savedSecret.isNotEmpty) ownDeviceSecret = savedSecret;
     if (savedTarget.isNotEmpty) targetCode = savedTarget;
 
-    if (savedUrl.isNotEmpty) {
+    if (savedUrl.isNotEmpty &&
+        !savedUrl.contains('192.168.') &&
+        !savedUrl.contains('127.0.0.1') &&
+        !savedUrl.contains('trycloudflare.com')) {
       serverUrl = savedUrl;
+    } else {
+      serverUrl = 'wss://netnodus.duckdns.org/ws';
+      await _deviceBridge.savePref('server_url', serverUrl);
     }
     notifyListeners();
     await connectToServer(serverUrl);

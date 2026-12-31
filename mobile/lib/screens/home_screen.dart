@@ -19,7 +19,6 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   final TextEditingController _codeCtrl = TextEditingController();
   final TextEditingController _otherPhoneCtrl = TextEditingController();
-  late final TextEditingController _serverCtrl;
   int _tabIndex = 0;
   bool _navigatedToRemote = false;
 
@@ -28,7 +27,6 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    _serverCtrl = TextEditingController(text: _ctrl.serverUrl);
     if (_ctrl.targetCode.isNotEmpty) {
       _codeCtrl.text = formatDeviceId(_ctrl.targetCode);
     }
@@ -37,9 +35,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
   void _onStateChanged() {
     if (!mounted) return;
-    if (_serverCtrl.text != _ctrl.serverUrl && !_ctrl.connectingToServer) {
-      _serverCtrl.text = _ctrl.serverUrl;
-    }
     if (_codeCtrl.text.isEmpty && _ctrl.targetCode.isNotEmpty) {
       _codeCtrl.text = formatDeviceId(_ctrl.targetCode);
     }
@@ -63,39 +58,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _ctrl.removeListener(_onStateChanged);
     _codeCtrl.dispose();
     _otherPhoneCtrl.dispose();
-    _serverCtrl.dispose();
     super.dispose();
-  }
-
-  void _openServerDialog() {
-    _serverCtrl.text = _ctrl.serverUrl;
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: NeonTheme.bgCard,
-        title: const Text('Сервер NetNodus'),
-        content: TextField(
-          controller: _serverCtrl,
-          decoration: const InputDecoration(
-            labelText: 'WebSocket URL (сохраняется автоматически)',
-            hintText: 'ws://192.168.1.138:8080/ws',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Отмена'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.of(ctx).pop();
-              _ctrl.connectToServer(_serverCtrl.text);
-            },
-            child: const Text('Сохранить и войти'),
-          ),
-        ],
-      ),
-    );
   }
 
   void _confirmShutdownPc() {
@@ -149,15 +112,14 @@ class _HomeScreenState extends State<HomeScreen> {
           ],
         ),
         actions: [
-          IconButton(
-            tooltip: 'Настройки сервера',
-            icon: Icon(
+          Padding(
+            padding: const EdgeInsets.only(right: 16),
+            child: Icon(
               _ctrl.serverConnected ? Icons.cloud_done : Icons.cloud_off,
               color: _ctrl.serverConnected
                   ? NeonTheme.neonGreen
                   : NeonTheme.danger,
             ),
-            onPressed: _openServerDialog,
           ),
         ],
       ),
@@ -303,10 +265,13 @@ class _HomeScreenState extends State<HomeScreen> {
                     ],
                   ),
                 ),
-                TextButton(
-                  onPressed: _ctrl.connectingToServer ? null : _openServerDialog,
-                  child: Text(_ctrl.serverConnected ? 'Сервер' : 'Войти'),
-                ),
+                if (!_ctrl.serverConnected)
+                  TextButton(
+                    onPressed: _ctrl.connectingToServer
+                        ? null
+                        : () => _ctrl.connectToServer(_ctrl.serverUrl),
+                    child: const Text('Повторить'),
+                  ),
               ],
             ),
           ),
