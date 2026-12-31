@@ -457,6 +457,14 @@ func (h *Hub) onWolRequest(c *client, payload json.RawMessage) {
 	})
 }
 
+// SendRing delivers a short acoustic ring command to an online phone.
+func (h *Hub) SendRing(targetID, fromID string, durationMs int) bool {
+	return h.sendTo(targetID, protocol.TypeRingPhone, protocol.RingPhone{
+		FromID:     fromID,
+		DurationMs: durationMs,
+	})
+}
+
 func (h *Hub) onRingRequest(c *client, payload json.RawMessage) {
 	var req protocol.RingRequest
 	if err := json.Unmarshal(payload, &req); err != nil {
