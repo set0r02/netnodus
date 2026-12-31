@@ -91,13 +91,21 @@ const dashboardHTML = `<!DOCTYPE html>
   .b-ended { background: rgba(148,163,184,0.14); color: var(--muted); }
   .b-rejected { background: rgba(239,68,68,0.16); color: var(--danger); }
   .empty { color: var(--muted); padding: 18px 0; text-align: center; font-size: 13px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  input { flex: 1; min-width: 160px; background: #10151e; border: 1px solid var(--border); color: var(--text); border-radius: 10px; padding: 10px 13px; font-size: 13.5px; outline: none; }
+  input:focus { border-color: var(--accent); }
+  button { border: none; border-radius: 10px; padding: 10px 16px; font-size: 13px; font-weight: 700; cursor: pointer; }
+  .btn-primary { background: var(--accent); color: #09130f; }
+  .btn-ghost { background: #1e2633; color: var(--text); border: 1px solid var(--border); }
+  .msg { margin-top: 8px; font-size: 12.5px; min-height: 16px; color: var(--accent); }
+  .card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
     <div class="brand">
-      <span>NetNodus Server</span>
+      <span>NetNodus Admin</span>
       <span class="pill" id="srv-status">● Онлайн</span>
     </div>
     <div class="mono" style="font-size:13px;color:var(--muted)" id="uptime">Uptime: 0s</div>
@@ -129,6 +137,47 @@ const dashboardHTML = `<!DOCTYPE html>
       <thead><tr><th>Время</th><th>Кто подключился (ID / IP / Платформа)</th><th>К кому подключился (ID / IP / MAC)</th><th>Статус</th></tr></thead>
       <tbody id="tbl-conns"></tbody>
     </table>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <h2 style="margin:0;">Обновление Android (NetNodus.apk)</h2>
+      <span id="andBadge" class="pill">Не загружено</span>
+    </div>
+    <div class="row">
+      <input id="andVer" placeholder="Версия, например 0.2.2" style="max-width:190px;"/>
+      <input id="andNotes" placeholder="Описание изменений"/>
+      <input id="andFile" type="file" accept=".apk" style="max-width:240px;"/>
+      <button class="btn-primary" onclick="uploadRel('android')">Опубликовать APK</button>
+    </div>
+    <div id="andMsg" class="msg"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <h2 style="margin:0;">Обновление Windows ПК (NetNodus-Desktop.exe)</h2>
+      <span id="deskBadge" class="pill">Не загружено</span>
+    </div>
+    <div class="row">
+      <input id="deskVer" placeholder="Версия, например 0.2.2" style="max-width:190px;"/>
+      <input id="deskNotes" placeholder="Описание изменений"/>
+      <input id="deskFile" type="file" accept=".exe" style="max-width:240px;"/>
+      <button class="btn-primary" onclick="uploadRel('desktop')">Опубликовать EXE</button>
+    </div>
+    <div id="deskMsg" class="msg"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <h2 style="margin:0;">Перенос на другой сервер (перенаправление)</h2>
+      <span id="redBadge" class="pill">Текущий сервер активен</span>
+    </div>
+    <div class="row">
+      <input id="redUrl" placeholder="wss://new-domain.com/ws или 1.2.3.4:8080"/>
+      <button class="btn-primary" onclick="saveRedirect()">Перенаправить</button>
+      <button class="btn-ghost" onclick="clearRedirect()">Сбросить</button>
+    </div>
+    <div id="redMsg" class="msg"></div>
   </div>
 </div>
 <script>
@@ -181,6 +230,57 @@ async function refresh(){
 }
 refresh();
 setInterval(refresh, 2000);
+
+async function refreshReleases() {
+  try {
+    const res = await fetch('/api/version');
+    const d = await res.json();
+    const fmt = a => a && a.has_file && a.version ? ('v' + a.version + ' • ' + (a.file_size / (1024*1024)).toFixed(1) + ' МБ') : 'Не загружено';
+    document.getElementById('andBadge').textContent = fmt(d.android);
+    document.getElementById('deskBadge').textContent = fmt(d.desktop);
+    if (d.redirect_server_url) {
+      document.getElementById('redBadge').textContent = '→ ' + d.redirect_server_url;
+      if (!document.getElementById('redUrl').value) document.getElementById('redUrl').value = d.redirect_server_url;
+    } else {
+      document.getElementById('redBadge').textContent = 'Текущий сервер активен';
+    }
+  } catch (_) {}
+}
+
+async function uploadRel(platform) {
+  const p = platform === 'android' ? 'and' : 'desk';
+  const ver = document.getElementById(p + 'Ver').value.trim();
+  const notes = document.getElementById(p + 'Notes').value.trim();
+  const fi = document.getElementById(p + 'File');
+  const msg = document.getElementById(p + 'Msg');
+  if (!ver || !fi.files.length) { msg.style.color = '#ef4444'; msg.textContent = 'Укажите версию и выберите файл'; return; }
+  msg.style.color = '#38bdf8'; msg.textContent = 'Загрузка...';
+  const fd = new FormData();
+  fd.append('platform', platform);
+  fd.append('version', ver);
+  fd.append('notes', notes);
+  fd.append('file', fi.files[0]);
+  const res = await fetch('/api/admin/upload-release', { method: 'POST', body: fd });
+  const d = await res.json();
+  msg.style.color = res.ok ? '#10b981' : '#ef4444';
+  msg.textContent = res.ok ? ('Опубликовано v' + ver + '!') : (d.error || 'Ошибка');
+  if (res.ok) { fi.value = ''; refreshReleases(); }
+}
+
+async function saveRedirect() {
+  const url = document.getElementById('redUrl').value.trim();
+  const msg = document.getElementById('redMsg');
+  const res = await fetch('/api/admin/redirect-server', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ redirect_server_url: url })
+  });
+  msg.style.color = res.ok ? '#10b981' : '#ef4444';
+  msg.textContent = res.ok ? (url ? ('Перенаправление сохранено: ' + url) : 'Сброшено') : 'Ошибка';
+  refreshReleases();
+}
+async function clearRedirect() { document.getElementById('redUrl').value = ''; await saveRedirect(); }
+refreshReleases();
 </script>
 </body>
 </html>`

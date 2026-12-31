@@ -40,9 +40,15 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", dashboard.UIHandler())
-	mux.HandleFunc("/admin", upd.RequireAdmin(upd.AdminUI))
-	mux.HandleFunc("/api/dashboard", dashboard.APIHandler(dashInfo, hub, deviceManager))
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		http.Redirect(w, r, "/admin", http.StatusFound)
+	})
+	mux.HandleFunc("/admin", upd.RequireAdmin(dashboard.UIHandler()))
+	mux.HandleFunc("/api/dashboard", upd.RequireAdmin(dashboard.APIHandler(dashInfo, hub, deviceManager)))
 	mux.HandleFunc("/api/version", upd.HandleVersion)
 	mux.HandleFunc("/updates/NetNodus.apk", upd.HandleDownloadAPK)
 	mux.HandleFunc("/updates/NetNodus-Desktop.exe", upd.HandleDownloadDesktop)
