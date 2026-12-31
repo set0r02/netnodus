@@ -127,9 +127,10 @@ const findHTML = `<!DOCTYPE html>
 </div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
-const map = L.map('map').setView([53.9, 27.56], 5);
-L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-  maxZoom: 19, attribution: '&copy; OpenStreetMap'
+const map = L.map('map').setView([53.9, 27.56], 6);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  maxZoom: 19,
+  attribution: '&copy; OpenStreetMap contributors'
 }).addTo(map);
 let marker = null, circle = null;
 
@@ -143,17 +144,24 @@ async function findDevice() {
   if (!res.ok) { msg.textContent = d.error || 'Ошибка поиска'; return; }
 
   const pos = [d.lat, d.lng];
+  const osmUrl = 'https://www.openstreetmap.org/?mlat=' + d.lat.toFixed(6) + '&mlon=' + d.lng.toFixed(6) + '#map=18/' + d.lat.toFixed(6) + '/' + d.lng.toFixed(6);
+  const batText = (typeof d.battery === 'number' && d.battery >= 0) ? (d.battery + '%') : '—';
+  const accText = (typeof d.accuracy === 'number' && d.accuracy > 0) ? ('±' + Math.round(d.accuracy) + ' м') : '—';
+
   if (marker) map.removeLayer(marker);
   if (circle) map.removeLayer(circle);
-  marker = L.marker(pos).addTo(map).bindPopup('<b>FindNodus</b><br>Батарея: ' + d.battery + '%').openPopup();
-  circle = L.circle(pos, { radius: d.accuracy || 20, color: '#b794f4', fillColor: '#f4a5c4', fillOpacity: 0.22 }).addTo(map);
-  map.setView(pos, 16);
+  marker = L.marker(pos).addTo(map)
+    .bindPopup('<b>FindNodus</b><br>Заряд: ' + batText + '<br>Точность: ' + accText + '<br><a href="' + osmUrl + '" target="_blank">Открыть в OpenStreetMap</a>')
+    .openPopup();
+  circle = L.circle(pos, { radius: d.accuracy || 18, color: '#b794f4', fillColor: '#f4a5c4', fillOpacity: 0.22 }).addTo(map);
+  map.setView(pos, 18);
 
   meta.innerHTML =
     '<span class="pill">' + (d.online ? '● В сети' : '● Оффлайн') + '</span>' +
-    '<span>Батарея: <b>' + d.battery + '%</b></span>' +
-    '<span>Точность: <b>±' + Math.round(d.accuracy) + ' м</b></span>' +
-    '<span>Координаты: <b>' + d.lat.toFixed(6) + ', ' + d.lng.toFixed(6) + '</b></span>';
+    '<span>Заряд: <b>' + batText + '</b></span>' +
+    '<span>Точность: <b>' + accText + '</b></span>' +
+    '<span>Координаты: <b>' + d.lat.toFixed(6) + ', ' + d.lng.toFixed(6) + '</b></span>' +
+    '<a href="' + osmUrl + '" target="_blank" style="color:var(--lavender);font-weight:700;text-decoration:none;border-bottom:1px dashed var(--lavender)">Открыть в OpenStreetMap ↗</a>';
 }
 
 async function ringDevice() {
