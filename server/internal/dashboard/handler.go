@@ -43,10 +43,10 @@ func APIHandler(info ServerInfo, hub *signaling.Hub, devs *devices.Manager) http
 	}
 }
 
-// UIHandler serves the clean minimalist dark Web UI dashboard directly at "/".
+// UIHandler serves the unified dark Web UI admin dashboard at "/admin".
 func UIHandler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
+		if r.URL.Path != "/" && r.URL.Path != "/admin" {
 			http.NotFound(w, r)
 			return
 		}
