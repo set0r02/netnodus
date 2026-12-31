@@ -39,10 +39,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", dashboard.UIHandler())
-	mux.HandleFunc("/find", dashboard.FindUIHandler())
 	mux.HandleFunc("/api/dashboard", dashboard.APIHandler(dashInfo, hub, deviceManager))
-	mux.HandleFunc("/api/find", dashboard.FindLocationAPI(deviceManager, hub))
-	mux.HandleFunc("/api/find/ring", dashboard.FindRingAPI(hub))
 	mux.HandleFunc("/health", health.Handler(hub, deviceManager))
 	mux.HandleFunc("/ws", hub.ServeWS)
 
@@ -81,7 +78,6 @@ func printStartupBanner(listenAddr, dataFile string, lanIPs []string) {
 	fmt.Println("======================================================")
 	fmt.Println("  NetNodus Signaling Server Online!")
 	fmt.Printf("  Web UI Panel: http://127.0.0.1:%s/\n", port)
-	fmt.Printf("  FindNodus   : http://127.0.0.1:%s/find\n", port)
 	fmt.Printf("  Registry    : %s\n", dataFile)
 	fmt.Printf("  PC (local)  : ws://127.0.0.1:%s/ws\n", port)
 
