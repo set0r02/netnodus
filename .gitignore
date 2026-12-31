@@ -32,3 +32,5 @@ Start-FindNodus-Tunnel.bat
 *-linux
 *.key
 id_ed25519*
+
+releases/
