@@ -11,6 +11,7 @@ server/data/
 *.apk
 *.exe
 *.out
+findnodus/
 
 # Rust
 desktop/target/
