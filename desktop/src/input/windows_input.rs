@@ -20,14 +20,11 @@ impl Injector for WindowsInputInjector {
 
         match event {
             InputEvent::MouseMoveAbsolute { x_norm, y_norm } => {
+                // Map 0.0..1.0 strictly onto the primary monitor (0..65535 without VIRTUALDESK),
+                // matching SM_CXSCREEN x SM_CYSCREEN captured by WindowsGdiCapturer on any display setup.
                 let x = (x_norm.clamp(0.0, 1.0) * 65535.0).round() as i32;
                 let y = (y_norm.clamp(0.0, 1.0) * 65535.0).round() as i32;
-                inputs.push(mouse_input(
-                    x,
-                    y,
-                    0,
-                    MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
-                ));
+                inputs.push(mouse_input(x, y, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE));
             }
             InputEvent::MouseMoveRelative { dx, dy } => {
                 inputs.push(mouse_input(dx, dy, 0, MOUSEEVENTF_MOVE));

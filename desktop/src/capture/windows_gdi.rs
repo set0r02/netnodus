@@ -11,7 +11,10 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DrawIconEx, GetCursorInfo, GetIconInfo, GetSystemMetrics, CURSORINFO, CURSOR_SHOWING,
+    DI_NORMAL, ICONINFO, SM_CXSCREEN, SM_CYSCREEN,
+};
 
 use crate::capture::{Capturer, ScreenFrame};
 use crate::error::AppError;
@@ -130,6 +133,9 @@ impl Capturer for WindowsGdiCapturer {
             let blt_err = if blt_ok == 0 {
                 Some(std::io::Error::last_os_error())
             } else {
+                // Render the real Windows mouse cursor onto the captured frame so the viewer
+                // always sees the host's live pointer accurately at any resolution/scale.
+                draw_host_cursor(mem_dc, src_w, src_h, dst_w, dst_h);
                 None
             };
 
@@ -199,6 +205,56 @@ impl Capturer for WindowsGdiCapturer {
             timestamp_ms,
         })
     }
+}
+
+/// Draws the real Windows mouse cursor onto `mem_dc`, scaled cleanly to `dst_w x dst_h`.
+unsafe fn draw_host_cursor(
+    mem_dc: windows_sys::Win32::Graphics::Gdi::HDC,
+    src_w: i32,
+    src_h: i32,
+    dst_w: i32,
+    dst_h: i32,
+) {
+    let mut ci: CURSORINFO = std::mem::zeroed();
+    ci.cbSize = size_of::<CURSORINFO>() as u32;
+    if GetCursorInfo(&mut ci) == 0 || (ci.flags & CURSOR_SHOWING) == 0 || ci.hCursor.is_null() {
+        return;
+    }
+
+    let mut hot_x = 0i32;
+    let mut hot_y = 0i32;
+    let mut ii: ICONINFO = std::mem::zeroed();
+    if GetIconInfo(ci.hCursor, &mut ii) != 0 {
+        hot_x = ii.xHotspot as i32;
+        hot_y = ii.yHotspot as i32;
+        if !ii.hbmMask.is_null() {
+            DeleteObject(ii.hbmMask as _);
+        }
+        if !ii.hbmColor.is_null() {
+            DeleteObject(ii.hbmColor as _);
+        }
+    }
+
+    let raw_x = ci.ptScreenPos.x - hot_x;
+    let raw_y = ci.ptScreenPos.y - hot_y;
+    let sx = dst_w as f64 / src_w.max(1) as f64;
+    let sy = dst_h as f64 / src_h.max(1) as f64;
+    let draw_x = (raw_x as f64 * sx).round() as i32;
+    let draw_y = (raw_y as f64 * sy).round() as i32;
+    let cur_w = (32.0 * sx).round().clamp(16.0, 48.0) as i32;
+    let cur_h = (32.0 * sy).round().clamp(16.0, 48.0) as i32;
+
+    let _ = DrawIconEx(
+        mem_dc,
+        draw_x,
+        draw_y,
+        ci.hCursor,
+        cur_w,
+        cur_h,
+        0,
+        ptr::null_mut(),
+        DI_NORMAL,
+    );
 }
 
 /// Converts a top-down BGRA pixel buffer into a JPEG byte stream.

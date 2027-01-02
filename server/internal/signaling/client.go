@@ -2,6 +2,7 @@ package signaling
 
 import (
 	"log"
+	"net"
 	"sync"
 	"time"
 
@@ -11,32 +12,40 @@ import (
 )
 
 const (
-	writeWait      = 20 * time.Second
-	pongWait       = 90 * time.Second
-	pingPeriod     = 25 * time.Second
-	maxMessageSize = 8 * 1024 * 1024 // 8 MB for native high-resolution frames
-	sendBufferSize = 128
+	writeWait          = 20 * time.Second
+	pongWait           = 90 * time.Second
+	pingPeriod         = 25 * time.Second
+	maxMessageSize     = 8 * 1024 * 1024 // 8 MB
+	priorityBufferSize = 64
+	frameBufferSize    = 1 // Latest-frame-only: zero video bufferbloat!
 )
 
 type client struct {
-	conn        *websocket.Conn
-	send        chan []byte
-	deviceID    string
-	name        string
-	platform    string
-	macAddress  string
-	remoteIP    string
-	connectedAt time.Time
-	closeMu     sync.Mutex
-	closed      bool
+	conn         *websocket.Conn
+	prioritySend chan []byte // Input (clicks, mouse, keys) & control messages — ALWAYS sent first
+	frameSend    chan []byte // Video frames — latest-frame-only, evicts stale frames
+	done         chan struct{}
+	deviceID     string
+	name         string
+	platform     string
+	macAddress   string
+	remoteIP     string
+	connectedAt  time.Time
+	closeMu      sync.Mutex
+	closed       bool
 }
 
 func newClient(conn *websocket.Conn, remoteIP string) *client {
+	if tcp, ok := conn.NetConn().(*net.TCPConn); ok {
+		_ = tcp.SetNoDelay(true)
+	}
 	return &client{
-		conn:        conn,
-		send:        make(chan []byte, sendBufferSize),
-		remoteIP:    remoteIP,
-		connectedAt: time.Now().UTC(),
+		conn:         conn,
+		prioritySend: make(chan []byte, priorityBufferSize),
+		frameSend:    make(chan []byte, frameBufferSize),
+		done:         make(chan struct{}),
+		remoteIP:     remoteIP,
+		connectedAt:  time.Now().UTC(),
 	}
 }
 
@@ -46,45 +55,57 @@ func (c *client) sendMsg(msgType string, payload any) {
 		log.Printf("encode %s error: %v", msgType, err)
 		return
 	}
-	c.enqueue(data, false)
+	c.enqueuePriority(data)
 }
 
-// sendDroppable is used for high-frequency video frames: if the client's send buffer
-// is full due to a brief Wi-Fi hiccup, drop the stale frame instead of disconnecting the client!
+// sendDroppable queues a video frame in a 1-slot buffer, evicting any older unsent frame
+// so viewers always receive the freshest frame with minimal latency and zero click delay.
 func (c *client) sendDroppable(msgType string, payload any) {
 	data, err := protocol.Encode(msgType, payload)
 	if err != nil {
 		return
 	}
-	c.enqueue(data, true)
+	c.enqueueFrame(data)
 }
 
 func (c *client) sendError(code, msg string) {
 	c.sendMsg(protocol.TypeError, protocol.ErrorMessage{Code: code, Message: msg})
 }
 
-func (c *client) enqueue(data []byte, droppable bool) {
+func (c *client) enqueuePriority(data []byte) {
 	c.closeMu.Lock()
 	defer c.closeMu.Unlock()
 	if c.closed {
 		return
 	}
 	select {
-	case c.send <- data:
+	case c.prioritySend <- data:
 	default:
-		if droppable {
-			// Drop stale frame silently — keep the WebSocket connection alive!
-			return
-		}
-		// For control messages, evict one old queued item and push the control message.
 		select {
-		case <-c.send:
+		case <-c.prioritySend:
 		default:
 		}
 		select {
-		case c.send <- data:
+		case c.prioritySend <- data:
 		default:
 		}
+	}
+}
+
+func (c *client) enqueueFrame(data []byte) {
+	c.closeMu.Lock()
+	defer c.closeMu.Unlock()
+	if c.closed {
+		return
+	}
+	// Replace any older unsent frame with this fresher one.
+	select {
+	case <-c.frameSend:
+	default:
+	}
+	select {
+	case c.frameSend <- data:
+	default:
 	}
 }
 
@@ -93,7 +114,7 @@ func (c *client) closeSend() {
 	defer c.closeMu.Unlock()
 	if !c.closed {
 		c.closed = true
-		close(c.send)
+		close(c.done)
 	}
 }
 
@@ -107,8 +128,7 @@ func (c *client) readPump(onMessage func(*client, []byte), onClose func(*client)
 	c.conn.SetReadLimit(maxMessageSize)
 	_ = c.conn.SetReadDeadline(time.Now().Add(pongWait))
 	c.conn.SetPongHandler(func(string) error {
-		_ = c.conn.SetReadDeadline(time.Now().Add(pongWait))
-		return nil
+		return c.conn.SetReadDeadline(time.Now().Add(pongWait))
 	})
 
 	for {
@@ -131,15 +151,37 @@ func (c *client) writePump() {
 		_ = c.conn.Close()
 	}()
 
+	writeText := func(msg []byte) bool {
+		_ = c.conn.SetWriteDeadline(time.Now().Add(writeWait))
+		return c.conn.WriteMessage(websocket.TextMessage, msg) == nil
+	}
+
 	for {
+		// Always drain high-priority input/control messages BEFORE sending any video frame.
 		select {
-		case msg, ok := <-c.send:
+		case <-c.done:
 			_ = c.conn.SetWriteDeadline(time.Now().Add(writeWait))
-			if !ok {
-				_ = c.conn.WriteMessage(websocket.CloseMessage, []byte{})
+			_ = c.conn.WriteMessage(websocket.CloseMessage, []byte{})
+			return
+		case msg := <-c.prioritySend:
+			if !writeText(msg) {
 				return
 			}
-			if err := c.conn.WriteMessage(websocket.TextMessage, msg); err != nil {
+			continue
+		default:
+		}
+
+		select {
+		case <-c.done:
+			_ = c.conn.SetWriteDeadline(time.Now().Add(writeWait))
+			_ = c.conn.WriteMessage(websocket.CloseMessage, []byte{})
+			return
+		case msg := <-c.prioritySend:
+			if !writeText(msg) {
+				return
+			}
+		case frame := <-c.frameSend:
+			if !writeText(frame) {
 				return
 			}
 		case <-ticker.C:

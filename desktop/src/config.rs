@@ -40,18 +40,18 @@ impl AppConfig {
         let stream_fps = env::var("NETNODUS_FPS")
             .ok()
             .and_then(|v| v.parse::<u8>().ok())
-            .unwrap_or(60)
+            .unwrap_or(30)
             .clamp(15, 60);
         let jpeg_quality = env::var("NETNODUS_JPEG_QUALITY")
             .ok()
             .and_then(|v| v.parse::<u8>().ok())
-            .unwrap_or(82)
+            .unwrap_or(65)
             .clamp(40, 95);
-        // 0 = native full monitor resolution (1080p / 2K / 4K, no downscaling)
+        // 1600px max width gives crisp text with ~6x lower bandwidth and near-zero input latency.
         let max_stream_width = env::var("NETNODUS_MAX_WIDTH")
             .ok()
             .and_then(|v| v.parse::<u32>().ok())
-            .unwrap_or(0);
+            .unwrap_or(1600);
 
         Self {
             server_ws_url,

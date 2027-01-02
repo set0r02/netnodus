@@ -339,7 +339,7 @@ fn handle_command(
                         config.stream_fps,
                         config.jpeg_quality,
                         config.max_stream_width,
-                        move |e| sender.send(e),
+                        move |e| sender.send_frame(e),
                     ));
                     println!(
                         "[SESSION] Accepted! Streaming screen at {} FPS & accepting remote input.",

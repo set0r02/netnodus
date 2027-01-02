@@ -1,6 +1,7 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
@@ -221,6 +222,9 @@ struct NetNodusGui {
     remote_size: (usize, usize),
     remote_text_input: String,
     frames_count: u64,
+    last_move_sent: Instant,
+    last_cursor_norm: Option<(f32, f32)>,
+    click_ripples: Vec<(f32, f32, Instant)>,
 
     notice: String,
     last_error: String,
@@ -287,6 +291,9 @@ impl NetNodusGui {
             remote_size: (0, 0),
             remote_text_input: String::new(),
             frames_count: 0,
+            last_move_sent: Instant::now() - Duration::from_secs(1),
+            last_cursor_norm: None,
+            click_ripples: Vec::new(),
             notice: "Подключение к серверу...".into(),
             last_error: String::new(),
             available_update: None,
@@ -295,6 +302,7 @@ impl NetNodusGui {
     }
 
     fn drain_events(&mut self, ctx: &egui::Context) {
+        let mut latest_frame: Option<(usize, usize, Vec<u8>)> = None;
         while let Ok(evt) = self.evt_rx.try_recv() {
             match evt {
                 BackendEvent::ServerConnected(ok) => {
@@ -350,18 +358,7 @@ impl NetNodusGui {
                     height,
                     rgba,
                 } => {
-                    let img = ColorImage::from_rgba_unmultiplied([width, height], &rgba);
-                    match &mut self.remote_texture {
-                        Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
-                        None => {
-                            self.remote_texture = Some(ctx.load_texture(
-                                "remote_screen",
-                                img,
-                                egui::TextureOptions::LINEAR,
-                            ));
-                        }
-                    }
-                    self.remote_size = (width, height);
+                    latest_frame = Some((width, height, rgba));
                     self.frames_count += 1;
                 }
                 BackendEvent::Location(loc) => {
@@ -384,6 +381,20 @@ impl NetNodusGui {
                     self.available_update = Some(upd);
                 }
             }
+        }
+        if let Some((width, height, rgba)) = latest_frame {
+            let img = ColorImage::from_rgba_unmultiplied([width, height], &rgba);
+            match &mut self.remote_texture {
+                Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
+                None => {
+                    self.remote_texture = Some(ctx.load_texture(
+                        "remote_screen",
+                        img,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+            }
+            self.remote_size = (width, height);
         }
     }
 }
@@ -959,42 +970,149 @@ impl NetNodusGui {
             .frame(egui::Frame::new().fill(Color32::BLACK))
             .show(ctx, |ui| {
                 if let Some(tex) = &self.remote_texture {
-                    let avail = ui.available_size();
+                    // Exact aspect-preserving fit rect (excludes black letterbox bars!)
+                    // so 2560x1600 <-> 1920x1080 or any other screen pair maps 1:1 pixel-accurately.
+                    let avail_rect = ui.available_rect_before_wrap();
                     let tex_size = tex.size_vec2();
-                    let scale = (avail.x / tex_size.x).min(avail.y / tex_size.y);
+                    let scale = (avail_rect.width() / tex_size.x)
+                        .min(avail_rect.height() / tex_size.y)
+                        .max(0.01);
                     let display_size = Vec2::new(tex_size.x * scale, tex_size.y * scale);
+                    let image_rect = egui::Rect::from_center_size(avail_rect.center(), display_size);
 
-                    ui.centered_and_justified(|ui| {
-                        let resp = ui.add(
-                            egui::Image::new((tex.id(), display_size))
-                                .sense(egui::Sense::click_and_drag()),
-                        );
-                        let rect = resp.rect;
-                        if let Some(pos) = resp.interact_pointer_pos() {
-                            let x_norm = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-                            let y_norm = ((pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+                    let resp = ui.allocate_rect(image_rect, egui::Sense::click_and_drag());
+                    let painter = ui.painter_at(image_rect);
+                    painter.image(
+                        tex.id(),
+                        image_rect,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
 
-                            if resp.clicked() {
+                    // Track pointer inside the exact image_rect
+                    let pointer_pos = resp
+                        .hover_pos()
+                        .or_else(|| resp.interact_pointer_pos())
+                        .filter(|p| image_rect.contains(*p));
+
+                    if let Some(pos) = pointer_pos {
+                        let x_norm =
+                            ((pos.x - image_rect.left()) / image_rect.width()).clamp(0.0, 1.0);
+                        let y_norm =
+                            ((pos.y - image_rect.top()) / image_rect.height()).clamp(0.0, 1.0);
+
+                        let moved_enough = match self.last_cursor_norm {
+                            Some((lx, ly)) => (lx - x_norm).abs() > 0.0008 || (ly - y_norm).abs() > 0.0008,
+                            None => true,
+                        };
+                        if moved_enough && self.last_move_sent.elapsed() >= Duration::from_millis(22) {
+                            self.last_move_sent = Instant::now();
+                            let _ = self.cmd_tx.send(UiCommand::SendInput(
+                                InputEvent::MouseMoveAbsolute { x_norm, y_norm },
+                            ));
+                        }
+                        self.last_cursor_norm = Some((x_norm, y_norm));
+
+                        // Handle instant MouseDown / MouseUp (supports click, double-click, drag, right-click)
+                        let (l_down, l_up, r_down, r_up, m_down, m_up, scroll_y) =
+                            ui.input(|i| {
+                                let mut ld = false;
+                                let mut lu = false;
+                                let mut rd = false;
+                                let mut ru = false;
+                                let mut md = false;
+                                let mut mu = false;
+                                for ev in &i.events {
+                                    if let egui::Event::PointerButton {
+                                        button, pressed, ..
+                                    } = ev
+                                    {
+                                        match (button, *pressed) {
+                                            (egui::PointerButton::Primary, true) => ld = true,
+                                            (egui::PointerButton::Primary, false) => lu = true,
+                                            (egui::PointerButton::Secondary, true) => rd = true,
+                                            (egui::PointerButton::Secondary, false) => ru = true,
+                                            (egui::PointerButton::Middle, true) => md = true,
+                                            (egui::PointerButton::Middle, false) => mu = true,
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                                (ld, lu, rd, ru, md, mu, i.smooth_scroll_delta.y)
+                            });
+
+                        if l_down {
+                            self.click_ripples.push((x_norm, y_norm, Instant::now()));
+                            let _ = self.cmd_tx.send(UiCommand::SendInput(
+                                InputEvent::MouseMoveAbsolute { x_norm, y_norm },
+                            ));
+                            let _ = self.cmd_tx.send(UiCommand::SendInput(InputEvent::MouseDown {
+                                button: MouseButton::Left,
+                            }));
+                        }
+                        if l_up {
+                            let _ = self.cmd_tx.send(UiCommand::SendInput(InputEvent::MouseUp {
+                                button: MouseButton::Left,
+                            }));
+                        }
+                        if r_down {
+                            self.click_ripples.push((x_norm, y_norm, Instant::now()));
+                            let _ = self.cmd_tx.send(UiCommand::SendInput(
+                                InputEvent::MouseMoveAbsolute { x_norm, y_norm },
+                            ));
+                            let _ = self.cmd_tx.send(UiCommand::SendInput(InputEvent::MouseDown {
+                                button: MouseButton::Right,
+                            }));
+                        }
+                        if r_up {
+                            let _ = self.cmd_tx.send(UiCommand::SendInput(InputEvent::MouseUp {
+                                button: MouseButton::Right,
+                            }));
+                        }
+                        if m_down {
+                            let _ = self.cmd_tx.send(UiCommand::SendInput(InputEvent::MouseDown {
+                                button: MouseButton::Middle,
+                            }));
+                        }
+                        if m_up {
+                            let _ = self.cmd_tx.send(UiCommand::SendInput(InputEvent::MouseUp {
+                                button: MouseButton::Middle,
+                            }));
+                        }
+                        if scroll_y.abs() >= 1.0 {
+                            let dy = (scroll_y / 40.0).round() as i32;
+                            if dy != 0 {
                                 let _ = self.cmd_tx.send(UiCommand::SendInput(
-                                    InputEvent::MouseMoveAbsolute { x_norm, y_norm },
-                                ));
-                                let _ = self.cmd_tx.send(UiCommand::SendInput(
-                                    InputEvent::MouseClick {
-                                        button: MouseButton::Left,
-                                    },
-                                ));
-                            } else if resp.secondary_clicked() {
-                                let _ = self.cmd_tx.send(UiCommand::SendInput(
-                                    InputEvent::MouseMoveAbsolute { x_norm, y_norm },
-                                ));
-                                let _ = self.cmd_tx.send(UiCommand::SendInput(
-                                    InputEvent::MouseClick {
-                                        button: MouseButton::Right,
-                                    },
+                                    InputEvent::MouseScroll { dx: 0, dy },
                                 ));
                             }
                         }
-                    });
+
+                        // Draw crisp emerald local pointer marker on the remote canvas
+                        painter.circle_stroke(pos, 7.0, Stroke::new(1.8, ACCENT));
+                        painter.circle_filled(pos, 2.5, Color32::WHITE);
+                    }
+
+                    // Draw animated click ripples so every click is immediately visible
+                    self.click_ripples
+                        .retain(|(_, _, t)| t.elapsed() < Duration::from_millis(320));
+                    if !self.click_ripples.is_empty() {
+                        for &(rx, ry, t) in &self.click_ripples {
+                            let frac = (t.elapsed().as_secs_f32() / 0.32).clamp(0.0, 1.0);
+                            let p = egui::pos2(
+                                image_rect.left() + rx * image_rect.width(),
+                                image_rect.top() + ry * image_rect.height(),
+                            );
+                            let alpha = ((1.0 - frac) * 210.0) as u8;
+                            let radius = 6.0 + frac * 18.0;
+                            painter.circle_stroke(
+                                p,
+                                radius,
+                                Stroke::new(2.0, Color32::from_rgba_unmultiplied(16, 185, 129, alpha)),
+                            );
+                        }
+                        ctx.request_repaint();
+                    }
                 } else {
                     ui.centered_and_justified(|ui| {
                         ui.label(
@@ -1180,7 +1298,7 @@ fn spawn_backend_thread(
                                         fps,
                                         quality,
                                         max_width,
-                                        move |e| sender.send(e),
+                                        move |e| sender.send_frame(e),
                                     ));
                                     emit(BackendEvent::SessionAccepted {
                                         session_id,
